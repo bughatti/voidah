@@ -4396,6 +4396,34 @@ function ResolveAndAddItem(text, thresholdCopper, parent)
     end
 end
 
+-- VoidProf's "add mats" in the game's profession window (2026-11-29): put an item on the list with how many you
+-- need (bags + bank count toward it). Already on it: the amount is raised to this one. Returns "added" / "updated".
+-- No chat line per item: the caller says one line for the whole recipe.
+function VoidAH_AddToShoppingList(itemID, name, need)
+    if type(itemID) ~= "number" then return nil end
+    local cfg = VoidUI:GetModuleConfig("Auction")
+    if not cfg.shoppingList then cfg.shoppingList = {} end
+    need = (type(need) == "number" and need > 0) and math.ceil(need) or nil
+    for _, entry in ipairs(cfg.shoppingList) do
+        if entry.itemID == itemID then
+            if need then entry.need = math.max(entry.need or 0, need) end
+            if tabFrames and tabFrames[5] then UpdateShoppingList(tabFrames[5]) end
+            return "updated"
+        end
+    end
+    local threshold = 0
+    local mean = AH:GetMarketMean(itemID, 7)
+    if mean and mean > 0 then threshold = math.floor(mean * (cfg.shopAlertThresholdPct or 80) / 100) end
+    cfg.shoppingList[#cfg.shoppingList + 1] = {
+        itemID = itemID,
+        itemName = name or (C_Item.GetItemNameByID(itemID)) or ("Item " .. itemID),
+        threshold = threshold,
+        need = need,
+    }
+    if tabFrames and tabFrames[5] then UpdateShoppingList(tabFrames[5]) end
+    return "added"
+end
+
 function AddShoppingEntry(itemID, name, thresholdCopper, parent)
     local cfg = VoidUI:GetModuleConfig("Auction")
     if not cfg.shoppingList then cfg.shoppingList = {} end
@@ -4879,7 +4907,14 @@ function UpdateShoppingList(parent)
                 color = "|cff00ff00"
             end
 
-            row._text:SetText(color .. entry.itemName .. "|r — " .. priceStr .. "  |cff888888(max: " .. threshStr .. ")|r")
+            -- an amount (VoidProf's "add mats"): what's in your bags and bank toward it
+            local needStr = ""
+            if entry.need then
+                local have = C_Item.GetItemCount(entry.itemID, true) or 0
+                needStr = have >= entry.need and ("  |cff00ff00%d / %d: done|r"):format(have, entry.need)
+                    or ("  |cffffd200%d / %d|r"):format(have, entry.need)
+            end
+            row._text:SetText(color .. entry.itemName .. "|r — " .. priceStr .. "  |cff888888(max: " .. threshStr .. ")|r" .. needStr)
             row._itemID, row._itemName = entry.itemID, entry.itemName   -- the hover's time table (Times.lua)
             row._removeBtn:Show()
 
@@ -4891,8 +4926,9 @@ function UpdateShoppingList(parent)
                     print("|cff00c7ffVoidAH|r: Open the Auction House first.")
                     return
                 end
-                -- Clear buy target — shopping list doesn't have a known qty
-                currentBuyTarget = nil
+                -- an entry with an amount tracks it like the Professions tab's Buy ("12 / 29 in bags")
+                local need = entry.need
+                currentBuyTarget = need and { itemName = buyName, itemID = buyID, qtyNeeded = need } or nil
                 if SetActiveTab then SetActiveTab(1) end
                 if tabFrames and tabFrames[1] and tabFrames[1]._searchBox then
                     tabFrames[1]._searchBox:SetText(buyName or "")

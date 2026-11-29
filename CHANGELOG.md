@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.15.8] — 2026-11-29
+
+- **Shopping list amounts.** A shopping-list row can carry how many you need, filled by VoidProf's new **Add mats to list** button in the game's profession window. The row shows what's in your bags and bank against it ("12 / 34", green when done), and its Buy button tracks it like the Professions tab does.
+
 ## [1.15.7] — 2026-11-29
 
 - **Item tooltips in the lists no longer flicker.** Hovering gear in Browse or Deals puts the tooltip beside the Auction House window with the "Equipped" comparisons stacked under it, as before, but they no longer flash over the list for an instant when the tooltip refreshes. VoidAH now shares this code with VoidBags.
