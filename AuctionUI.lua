@@ -690,123 +690,12 @@ end
 ----------------------------------------------------------------------
 -- List rows: the item tooltip goes BESIDE the Auction House window, never over the list, and
 -- the "Equipped" comparisons stack under it in the same column (the user, 2026-11-12: "see
--- how the tooltips are covering what im trying to look at"). Anchored to the row, the game
--- put the comparisons on the side with more room: back over the list. Left of the window
--- when there's room there, else right.
-local LIST_TIP_W = 330
-local function listTipSide()
-    local p = _G.VoidUI_AuctionPanel
-    local l, r = p and p:IsShown() and p:GetLeft(), p and p:GetRight()
-    if not (l and r) then return nil end
-    local roomRight = (GetScreenWidth() or 0) - r
-    if l >= LIST_TIP_W or l >= roomRight then return "left", p end
-    return "right", p
-end
--- raise: how far up (in the tooltip's units) the column starts above the window's top, so a
--- tall stack still fits on the screen
-local function placeListTip(side, p, raise)
-    local tip = GameTooltip
-    raise = raise or 0
-    local pt, rel, rp = "TOPRIGHT", "TOPLEFT", -4
-    if side == "right" then pt, rel, rp = "TOPLEFT", "TOPRIGHT", 4 end
-    local a, r, b, x, y = tip:GetPoint(1)
-    if tip:GetNumPoints() == 1 and a == pt and r == p and b == rel and x == rp and y and math.abs(y - raise) < 0.5 then
-        return
-    end
-    tip:ClearAllPoints()
-    tip:SetPoint(pt, p, rel, rp, raise)
-end
+-- how the tooltips are covering what im trying to look at"). Done by the shared VoidTip.lua
+-- since 2026-11-29: VoidAH's own older copy of it moved the comparisons only on the next
+-- frame, so a tooltip rebuilt under the cursor flashed them over the window for one frame
+-- (caught in VoidBags at 100 frames a second).
 function AH.ListTooltip(row)
-    local side, p = listTipSide()
-    if not side then GameTooltip:SetOwner(row, "ANCHOR_RIGHT") return end
-    row._vahListTip = true
-    GameTooltip:SetOwner(row, "ANCHOR_NONE")
-    placeListTip(side, p)
-end
--- The game places the comparison tooltips itself after every refresh: put them back under
--- ours. Retail does it in Lua (TooltipComparisonManager, hooked); WoW Forever doesn't load
--- that file and places them from the client (C_TooltipComparison.CompareItem), so a check on
--- the tooltip's OnUpdate moves them there (only while one of our list rows owns the tooltip).
-local function stackComparisons()
-    local tip = GameTooltip
-    local owner = tip:IsShown() and tip:GetOwner()
-    if not (owner and owner._vahListTip) then return end
-    local side, p = listTipSide()
-    if not side then return end
-    local pt, rp = "TOPRIGHT", "BOTTOMRIGHT"
-    if side == "right" then pt, rp = "TOPLEFT", "BOTTOMLEFT" end
-    -- 20: room for the "Equipped" tab the game draws above each comparison (at 2 it covered
-    -- the last line of the tooltip above)
-    local GAP = 20
-    local list = tip.shoppingTooltips or { _G.ShoppingTooltip1, _G.ShoppingTooltip2 }
-    local shown = {}
-    for i = 1, 2 do
-        local t = list[i]
-        if t and t:IsShown() then shown[#shown + 1] = t end
-    end
-    -- the whole column must fit between the window's top and the screen's bottom: the game
-    -- clamps each tooltip on its own, which would push them over each other (Sol review)
-    -- every height and offset in the item tooltip's units (s); a comparison scaled differently
-    -- gets its offset converted to its own units (Sol review)
-    local s, ps = tip:GetEffectiveScale(), p:GetEffectiveScale()
-    local function h(t) return (t:GetHeight() or 0) * t:GetEffectiveScale() / s end
-    local total = tip:GetHeight() or 0
-    for _, t in ipairs(shown) do total = total + GAP + h(t) end
-    local room = (p:GetTop() or 0) * ps / s                  -- window top to screen bottom
-    local headroom = (UIParent:GetTop() or 0) * UIParent:GetEffectiveScale() / s - room
-    -- taller than the whole screen: the comparisons go in a second column beside the item
-    -- tooltip (away from the window) instead of under it
-    local beside = total > room + headroom
-    local raise = beside and math.max(0, headroom) or math.max(0, math.min(total - room, headroom))
-    placeListTip(side, p, raise)
-    -- every comparison hangs off the item tooltip itself, never off the other comparison:
-    -- retail's own layout anchors the first to the second, and a chain back would make a
-    -- loop ("dependent region" error; Sol review)
-    local cpt, crp, cx = pt, rp, 0
-    if beside then
-        -- away from the window when the column fits there, else over the list: with no room the game clamped it
-        -- onto the item tooltip and hid its first lines (retail 11-25: Algari Competitor's Greatsword, a wide
-        -- tooltip left of the window, the Shiv's comparison over its "Two-Hand" and damage)
-        local need = 0
-        for _, t in ipairs(shown) do need = math.max(need, (t:GetWidth() or 0) * t:GetEffectiveScale()) end
-        need = need + 4 * s
-        local outer
-        if side == "left" then
-            outer = (tip:GetLeft() or 0) * s
-        else
-            outer = (UIParent:GetRight() or 0) * UIParent:GetEffectiveScale() - (tip:GetRight() or 0) * s
-        end
-        local away = outer >= need
-        if (side == "left") == away then cpt, crp, cx = "TOPRIGHT", "TOPLEFT", -4
-        else cpt, crp, cx = "TOPLEFT", "TOPRIGHT", 4 end
-    end
-    local down = GAP
-    for _, t in ipairs(shown) do
-        local k = s / t:GetEffectiveScale()                  -- tooltip units -> this one's units
-        local wantX, wantY = cx * k, -down * k
-        local a, rel, b, x, y = t:GetPoint(1)
-        if t:GetNumPoints() ~= 1 or a ~= cpt or rel ~= tip or b ~= crp or not (x and y)
-            or math.abs(x - wantX) >= 0.5 or math.abs(y - wantY) >= 0.5 then
-            t:ClearAllPoints()
-            t:SetPoint(cpt, tip, crp, wantX, wantY)
-        end
-        down = down + h(t) + GAP
-    end
-end
-if not AH._listTipHook then
-    AH._listTipHook = true
-    if TooltipComparisonManager and TooltipComparisonManager.AnchorShoppingTooltips then
-        hooksecurefunc(TooltipComparisonManager, "AnchorShoppingTooltips", function(self)
-            if self.tooltip ~= GameTooltip then return end
-            local owner = GameTooltip:GetOwner()
-            if not (owner and owner._vahListTip) then return end
-            stackComparisons()   -- also puts the tooltip back if the game slid it sideways
-        end)
-    end
-    GameTooltip:HookScript("OnUpdate", stackComparisons)
-    for _, n in ipairs({ "ShoppingTooltip1", "ShoppingTooltip2" }) do
-        if _G[n] then _G[n]:HookScript("OnShow", stackComparisons) end
-    end
+    VoidTip.Place(row, _G.VoidUI_AuctionPanel)
 end
 
 local function CreateItemRow(parent, index)
@@ -5936,16 +5825,23 @@ function BuildProfessionsTab(parent)
     planTitle:SetPoint("TOPLEFT", 12, -10)
     planTitle:SetText("|cffaaaaaaSelect a profession on the left|r")
 
-    -- planNotes lives inside its own container so we can size it dynamically.
-    local notesHolder = CreateFrame("Frame", nil, rightPane)
-    notesHolder:SetPoint("TOPLEFT", 12, -30)
-    notesHolder:SetPoint("RIGHT", rightPane, "RIGHT", -12, 0)
-    notesHolder:SetHeight(20)  -- adjusted at render time
+    -- planNotes (summary + recipe path) scrolls in its own box, sized at render time: a long recipe path
+    -- pushed the materials list down to ONE row (Engineering 93/150, seen in game 2026-11-29), so the list
+    -- always keeps room for a few rows and the path scrolls instead.
+    local notesScroll = CreateFrame("ScrollFrame", nil, rightPane, "UIPanelScrollFrameTemplate")
+    notesScroll:SetPoint("TOPLEFT", 12, -30)
+    notesScroll:SetPoint("RIGHT", rightPane, "RIGHT", -28, 0)
+    notesScroll:SetHeight(20)  -- adjusted at render time
+    parent._notesScroll = notesScroll
+    local notesHolder = CreateFrame("Frame", nil, notesScroll)
+    notesHolder:SetSize(400, 20)
+    notesScroll:SetScrollChild(notesHolder)
     parent._notesHolder = notesHolder
 
     local planNotes = notesHolder:CreateFontString(nil, "OVERLAY")
     VoidUI:SetFont(planNotes, 10, "")
-    planNotes:SetAllPoints(notesHolder)
+    planNotes:SetPoint("TOPLEFT")
+    planNotes:SetWidth(400)
     planNotes:SetJustifyH("LEFT")
     planNotes:SetJustifyV("TOP")
     planNotes:SetWordWrap(true)
@@ -5965,6 +5861,26 @@ function BuildProfessionsTab(parent)
     matChild:SetSize(400, 1)
     matScroll:SetScrollChild(matChild)
     parent._matRows = {}
+
+    -- "more below": a box that holds more than it shows says so (the user, 2026-11-29: "neither boxes are scrollable
+    -- ... i cant tell if there is more data below it"). Shown while there's something left to scroll to.
+    local function MoreHint(scroll)
+        local t = rightPane:CreateFontString(nil, "OVERLAY")
+        VoidUI:SetFont(t, 10, "OUTLINE")
+        t:SetTextColor(1, 0.82, 0)
+        t:SetText("more below - scroll")
+        t:SetPoint("BOTTOMRIGHT", scroll, "BOTTOMRIGHT", -4, 2)
+        t:Hide()
+        local function update()
+            local range, at = scroll:GetVerticalScrollRange() or 0, scroll:GetVerticalScroll() or 0
+            t:SetShown(range > 2 and at < range - 2)
+        end
+        scroll:HookScript("OnVerticalScroll", update)
+        scroll:HookScript("OnScrollRangeChanged", update)
+        scroll:HookScript("OnShow", update)
+        return update
+    end
+    local notesMore, matsMore = MoreHint(notesScroll), MoreHint(matScroll)
 
     local addAllBtn = CreateButton(rightPane, 220, 26, "|cff00ff00+ Add All to Shopping List|r", nil)
     addAllBtn:SetPoint("BOTTOMLEFT", 12, 10)
@@ -6052,7 +5968,14 @@ function BuildProfessionsTab(parent)
         end
         if plan.steps then
             notesTxt = notesTxt .. "\n|cffffd200Recipe Path:|r"
+            local ruShown = false
             for _, step in ipairs(plan.steps) do
+                -- VoidProf plans on past your cap (WoW Forever): raise it here first
+                if plan.rankUp and step.afterRank and not ruShown then
+                    ruShown = true
+                    notesTxt = notesTxt .. ("\n|cffffd200At %d: %s|r%s"):format(plan.rankUp.at, plan.rankUp.text,
+                        plan.rankUp.where and ("|cffaaaaaa  " .. plan.rankUp.where .. "|r") or "")
+                end
                 local stepSrc = step.source or plan.trainer or "trainer"
                 local rangeStr = step.startSkill .. "-" .. step.endSkill
 
@@ -6077,20 +6000,40 @@ function BuildProfessionsTab(parent)
                     or  ("|cffff5050[NOT LEARNED — go to: " .. stepSrc .. "]|r")
 
                 notesTxt = notesTxt .. string.format(
-                    "\n  %s |cff00c7ff%s|r  %sCraft %dx %s|r %s",
-                    statusIcon, rangeStr, statusColor, step.count, step.recipe, recipeStatus)
+                    "\n  %s |cff00c7ff%s|r  %sCraft %dx %s|r%s %s",
+                    statusIcon, rangeStr, statusColor, step.count, step.recipe,
+                    step.with and ("|cffaaaaaa (in turns with " .. step.with .. ")|r") or "", recipeStatus)
             end
         end
+        -- the text's width = the scroll box's (from the pane: the box may not be laid out yet)
+        local textW = math.max(200, (rightPane:GetWidth() or 0) - 40)
+        parent._notesHolder:SetWidth(textW)
+        planNotes:SetWidth(textW)
         planNotes:SetText(notesTxt)
 
-        -- Resize notes holder to fit the rendered text, then anchor mats below it
-        local notesH = planNotes:GetStringHeight() + 10
-        if notesH < 30 then notesH = 30 end
-        parent._notesHolder:SetHeight(notesH)
-
         parent._matsHeader:ClearAllPoints()
-        parent._matsHeader:SetPoint("TOPLEFT", parent._notesHolder, "BOTTOMLEFT", 0, -8)
-        parent._matsHeader:SetText("Materials to buy (what you own is already taken off):")
+        parent._matsHeader:SetPoint("TOPLEFT", parent._notesScroll, "BOTTOMLEFT", 0, -8)
+        -- wraps inside the pane (the one-line gate text ran off the box, seen in game 2026-11-28)
+        parent._matsHeader:SetPoint("RIGHT", rightPane, "RIGHT", -28, 0)
+        parent._matsHeader:SetJustifyH("LEFT")
+        parent._matsHeader:SetWordWrap(true)
+        -- VoidProf splits the list at your first gate (a recipe you can't learn yet / a rank-up): buy only
+        -- what gets you there; the rest is priced again when you arrive (the user, 2026-11-28)
+        parent._matsHeader:SetText(plan.gateAt
+            and ("Buy now: to skill %d, then %s. Greyed = later. (Your own stock is taken off.)"):format(plan.gateAt, plan.gateWhy or "a new recipe")
+            or "Materials to buy (what you own is already taken off):")
+
+        -- the notes box: as tall as its text, but the materials list keeps room for up to 6 rows (24 each)
+        -- under the header; past that the recipe path scrolls
+        local notesH = math.max(30, planNotes:GetStringHeight() + 10)
+        parent._notesHolder:SetHeight(notesH)
+        local paneH = rightPane:GetHeight() or 0
+        local matsRoom = math.min(math.max(#plan.mats, 1), 6) * 24 + 8
+        local headerH = (parent._matsHeader:GetStringHeight() or 14) + 12
+        local maxNotes = paneH - 30 - 44 - headerH - matsRoom
+        if paneH > 0 and maxNotes >= 60 then notesH = math.min(notesH, maxNotes) end
+        parent._notesScroll:SetHeight(notesH)
+        parent._notesScroll:SetVerticalScroll(0)
 
         parent._matScroll:ClearAllPoints()
         parent._matScroll:SetPoint("TOPLEFT", parent._matsHeader, "BOTTOMLEFT", 0, -4)
@@ -6158,7 +6101,9 @@ function BuildProfessionsTab(parent)
             row:SetPoint("RIGHT", matChild, "RIGHT", 0, 0)
             local c = (i % 2 == 0) and 0.07 or 0.04
             row._bg:SetColorTexture(c, c, c, 0.7)
-            row._qtyLbl:SetText(mat[1] .. "x")
+            local nowN = mat[6] or mat[1]   -- [6]: how many to buy now (up to plan.gateAt)
+            local later = nowN <= 0
+            row._qtyLbl:SetText(later and ("|cff888888" .. mat[1] .. "x|r") or (nowN .. "x"))
             local vendor = mat[5]   -- VoidProf: a vendor sells it for gold, cheaper than the AH
             -- vendor rows have no "+ List": Go moves to the far right and the name gets the room
             -- (names were cut to "Xe...", 2026-11-09)
@@ -6166,12 +6111,16 @@ function BuildProfessionsTab(parent)
             row._searchBtn:SetPoint("RIGHT", vendor and -8 or -82, 0)
             row._nameLbl:SetPoint("RIGHT", vendor and -86 or -160, 0)
             local priceText = mat[4] and vendor and mat[4]:gsub(" vendor each", " each") or mat[4]
-            row._nameLbl:SetText(mat[2] .. (priceText and ("  |cff888888" .. priceText .. "|r") or "")
-                .. (vendor and ("  |cff66ccff" .. vendor.name .. (vendor.zone and (" (" .. vendor.zone .. ")") or "") .. "|r") or ""))
+            -- "+N later" right after the name, before the price, so a long row cuts the vendor zone, not it
+            -- (it ran off the end as "+270..." in game, 2026-11-28)
+            row._nameLbl:SetText((later and "|cff888888" or "") .. mat[2] .. (later and "|r" or "")
+                .. ((not later and nowN < mat[1]) and (" |cff888888(+" .. (mat[1] - nowN) .. " later)|r") or "")
+                .. (priceText and ("  |cff888888" .. priceText:gsub(" each", "") .. "|r") or "")
+                .. (vendor and ("  |cff66ccff" .. vendor.name .. (vendor.walks and " (walks)" or "") .. "|r") or ""))
 
             local itemName = mat[2]
             local itemID   = mat[3]  -- optional — preferred for shopping list resolution
-            local qtyNeeded = mat[1]
+            local qtyNeeded = nowN
             local function showWay()
                 local G = VoidGPS and VoidGPS.Goods
                 if not (G and itemID and G:Go(itemID)) then
@@ -6182,9 +6131,13 @@ function BuildProfessionsTab(parent)
             row._nameBtn.vendor = vendor
             row._nameBtn:SetShown(vendor ~= nil)
             row._nameBtn:SetScript("OnClick", vendor and showWay or nil)
-            row._addBtn:SetShown(vendor == nil)   -- nothing to list on the AH for a vendor good
-            row._searchBtn._text:SetText(vendor and "|cff66ccffGo|r" or "|cff00ff00Buy|r")
+            row._addBtn:SetShown(vendor == nil and not later)   -- nothing to list on the AH for a vendor good
+            row._searchBtn._text:SetText(later and "|cff888888Later|r" or vendor and "|cff66ccffGo|r" or "|cff00ff00Buy|r")
             row._searchBtn:SetScript("OnClick", function()
+                if later then
+                    print(("|cff00c7ffVoidAH|r: %s is for after skill %d (%s): buy it when you get there."):format(itemName, plan.gateAt or 0, plan.gateWhy or "a new recipe"))
+                    return
+                end
                 if vendor then showWay() return end
                 if not AH or not AH.ahOpen then
                     print("|cff00c7ffVoidAH|r: Open the Auction House first.")
@@ -6216,6 +6169,9 @@ function BuildProfessionsTab(parent)
             parent._matRows[i]:Hide()
         end
         matChild:SetHeight(math.max(1, #plan.mats * (rowH + 2)))
+        matChild:SetWidth(textW)
+        parent._matScroll:SetVerticalScroll(0)
+        notesMore(); matsMore()
 
         addAllBtn:Enable(); addAllBtn:SetAlpha(1)
         searchAllBtn:Enable(); searchAllBtn:SetAlpha(1)
@@ -6227,7 +6183,8 @@ function BuildProfessionsTab(parent)
             if not errands then return end
             local n = 0
             for _, mat in ipairs(plan.mats) do
-                if mat[5] and mat[3] and errands:Add(mat[3], mat[1], plan.skill) then n = n + 1 end
+                local nowN = mat[6] or mat[1]
+                if mat[5] and mat[3] and nowN > 0 and errands:Add(mat[3], nowN, plan.skill) then n = n + 1 end
             end
             print(("|cff00c7ffVoidAH|r: %d vendor item(s) for %s are on your errands list (VoidGPS)."):format(n, plan.skill or "the plan"))
         end)
@@ -6235,7 +6192,7 @@ function BuildProfessionsTab(parent)
             if not ResolveAndAddItem then return end
             local count = 0
             for _, mat in ipairs(plan.mats) do
-                if not mat[5] then   -- vendor goods are bought at the vendor
+                if not mat[5] and (mat[6] or mat[1]) > 0 then   -- vendor goods are bought at the vendor; later ones later
                     local resolveKey = mat[3] and tostring(mat[3]) or mat[2]
                     ResolveAndAddItem(resolveKey, 0, tabFrames and tabFrames[5])
                     count = count + 1
@@ -6250,7 +6207,7 @@ function BuildProfessionsTab(parent)
             end
             local first
             for _, mat in ipairs(plan.mats) do
-                if not mat[5] then first = mat; break end   -- skip vendor goods
+                if not mat[5] and (mat[6] or mat[1]) > 0 then first = mat; break end   -- skip vendor goods and later ones
             end
             if not first then return end
             if SetActiveTab then SetActiveTab(1) end

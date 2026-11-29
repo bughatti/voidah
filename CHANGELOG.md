@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.15.7] — 2026-11-29
+
+- **Item tooltips in the lists no longer flicker.** Hovering gear in Browse or Deals puts the tooltip beside the Auction House window with the "Equipped" comparisons stacked under it, as before, but they no longer flash over the list for an instant when the tooltip refreshes. VoidAH now shares this code with VoidBags.
+- **Professions tab: the material list always has room.** A long recipe path used to push the list down to a single row. The path now scrolls in its own box, the list keeps room for several rows, and both boxes say **more below - scroll** when there's more to see.
+- **Professions tab, with the next VoidProf:** buy only what gets you to your next new recipe or rank-up (the rest is greyed and priced again when you get there), the header wraps inside the box, and recipes you craft in turns show as one line.
+
 ## [1.15.6] — 2026-11-27
 
 - **Commodity listings say "Total", not "Time Left".** Herbs, ore, cloth and other stacking goods have no time left per listing, so that column shows what the whole stack costs (quantity x price). It's labelled that way now. Gear and other single items still show Time Left and Bid.

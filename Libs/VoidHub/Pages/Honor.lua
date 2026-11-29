@@ -231,9 +231,11 @@ local function ListPanel(host, headFn, itemsFn)
         r.b = K.Text(r, "GameFontHighlightSmall"); r.b:SetPoint("LEFT", 354, 0); r.b:SetPoint("RIGHT", -6, 0); r.b:SetJustifyH("LEFT"); r.b:SetWordWrap(false)
         r:SetScript("OnEnter", function(s)
             local it = s.item
-            if it and it.tip then GameTooltip:SetOwner(s, "ANCHOR_RIGHT"); GameTooltip:AddLine(it.a or "", 1, 1, 1); GameTooltip:AddLine(it.tip, 0.8, 0.8, 0.8, true); GameTooltip:Show() end
+            if it and it.itemID then if _G.VoidTip then VoidTip.Place(s) else GameTooltip:SetOwner(s, "ANCHOR_RIGHT") end; GameTooltip:SetItemByID(it.itemID); if it.tip then GameTooltip:AddLine(it.tip, 0.8, 0.8, 0.8, true) end GameTooltip:Show()
+            elseif it and it.tip then GameTooltip:SetOwner(s, "ANCHOR_RIGHT"); GameTooltip:AddLine(it.a or "", 1, 1, 1); GameTooltip:AddLine(it.tip, 0.8, 0.8, 0.8, true); GameTooltip:Show() end
         end)
         r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        r:SetScript("OnClick", function(s) if s.item and s.item.onClick then s.item.onClick() end end)
     end, function(r, it, i)
         r.bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.035 or 0)
         r.t:SetText(it.t or ""); r.a:SetText(it.a or ""); r.b:SetText(it.b or "")
@@ -366,9 +368,136 @@ local function WorldBuild(host)
     return P
 end
 
+----------------------------------------------------------------------
+-- Honor shop: what your Honor buys, for your class. Vendors from VoidDB (who sells what and where); prices learned
+-- when a vendor is opened (VoidHonor/Shop.lua). Click a vendor you haven't opened: the way there.
+----------------------------------------------------------------------
+local function ItemName(e)
+    local name = (C_Item.GetItemNameByID and C_Item.GetItemNameByID(e.id)) or e.name or ("item " .. e.id)
+    local q = C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(e.id)
+    local c = q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q]
+    if C_Item.RequestLoadItemDataByID and not C_Item.GetItemNameByID(e.id) then C_Item.RequestLoadItemDataByID(e.id) end
+    return (c and c.hex or "|cffffffff") .. name .. "|r" .. (e.owned and (K.GREY .. "  (owned)|r") or "")
+end
+local function Cost(H, e)
+    local s = GOLD .. H.Num(e.honor) .. " Honor|r"
+    for _, o in ipairs(e.other or {}) do s = s .. (" + %d %s"):format(o.value or 0, o.name or "?") end
+    return s
+end
+
+local function ShopBuild(host)
+    return ListPanel(host, function(H)
+        local s = H.Shop()
+        return CYAN .. "Honor shop|r  " .. K.GREY .. "PvP vendors' items your class can use, by what your Honor buys|r\n"
+            .. ("You have %s%s Honor|r  " .. K.GREY .. "\194\183  prices from %d vendor%s you've opened|r"):format(GOLD, H.Num(s.have), s.vendors, s.vendors == 1 and "" or "s")
+    end, function(H)
+        local s = H.Shop()
+        local out = {}
+        local function head(text) out[#out + 1] = { a = CYAN .. text .. "|r" } end
+        if #s.now > 0 then
+            head(("Can buy now (%d)"):format(#s.now))
+            for _, e in ipairs(s.now) do
+                out[#out + 1] = { t = e.slot, a = ItemName(e), b = Cost(H, e) .. K.GREY .. "  \194\183 " .. e.vendor .. "|r", itemID = e.id,
+                    tip = e.vendor .. (e.where and e.where ~= "" and (", " .. e.where) or "") }
+            end
+        end
+        if #s.save > 0 then
+            head(("Save up (%d)"):format(#s.save))
+            for _, e in ipairs(s.save) do
+                local need = {}
+                if e.more > 0 then need[1] = H.Num(e.more) .. " more Honor" end
+                for _, s2 in ipairs(e.short or {}) do need[#need + 1] = s2 end
+                out[#out + 1] = { t = e.slot, a = ItemName(e), b = Cost(H, e) .. "  |cffff9944" .. table.concat(need, ", ") .. "|r", itemID = e.id,
+                    tip = e.vendor .. (e.where and e.where ~= "" and (", " .. e.where) or "") }
+            end
+        end
+        if #s.rank > 0 then
+            head(("Locked: rank, level or rep (%d)"):format(#s.rank))
+            for _, e in ipairs(s.rank) do
+                out[#out + 1] = { t = e.slot, a = ItemName(e), b = "|cffff9944" .. (e.block or "?") .. "|r  " .. Cost(H, e), itemID = e.id,
+                    tip = table.concat(e.req or {}, "\n") }
+            end
+        end
+        if s.owned and #s.owned > 0 then
+            head(("Already yours (%d)"):format(#s.owned))
+            for _, e in ipairs(s.owned) do
+                out[#out + 1] = { t = e.slot, a = ItemName(e), b = Cost(H, e) .. K.GREY .. "  \194\183 " .. e.vendor .. "|r", itemID = e.id,
+                    tip = e.vendor .. (e.where and e.where ~= "" and (", " .. e.where) or "") }
+            end
+        end
+        if #s.unseen > 0 then
+            head(("Vendors to open once (%d)"):format(#s.unseen))
+            for _, u in ipairs(s.unseen) do
+                out[#out + 1] = { t = "vendor", a = u.name, b = ("%s  " .. K.GREY .. "\194\183 %s \194\183 %d items for you  (click: the way)|r"):format(u.zone, u.title, u.usable),
+                    tip = "Click: a pin to this vendor. Open their window once and every price shows here.",
+                    onClick = function() H.ShopGo(u) end }
+            end
+        end
+        if #out == 0 then out[1] = { a = K.GREY .. "no PvP vendor known for your side yet|r" } end
+        return out
+    end)
+end
+
+----------------------------------------------------------------------
+-- PvP quests: every WoW Forever PvP quest for your side (VoidHonor/Quests.lua), per battleground, with what it
+-- means for you now. Click one: the way to its giver (or, in your log, to where it's handed in).
+----------------------------------------------------------------------
+local QSTATE = { log = { "in log", "|cffffd27a" }, open = { "open", "|cff55ff55" }, ["repeat"] = { "repeat", "|cff00c7ff" },
+    locked = { "locked", "|cffff9944" }, done = { "done", "|cff8c8c9e" }, gone = { "maybe gone", "|cff8c8c9e" } }
+
+local function QuestsBuild(host)
+    return ListPanel(host, function(H)
+        if not H.Quests then return CYAN .. "PvP quests|r" end
+        local s = H.Quests()
+        local marks = {}
+        for _, m in ipairs(s.marks) do
+            local short = ({ ["Warsong Gulch"] = "WSG", ["Arathi Basin"] = "AB", ["Alterac Valley"] = "AV", ["Darkspear Islands"] = "DI" })[m.bg] or m.bg
+            marks[#marks + 1] = ("%s %s%d|r"):format(short, m.n > 0 and GOLD or K.GREY, m.n)
+        end
+        return CYAN .. "PvP quests|r  " .. K.GREY .. "every battleground quest for your side; click one for the way to its giver|r\n"
+            .. "Marks: " .. table.concat(marks, "   ") .. K.GREY .. ("   \194\183  %d in your log, %d open, %d done|r"):format(s.counts.log or 0, s.counts.open or 0, s.counts.done or 0)
+    end, function(H)
+        if not H.Quests then return { { a = K.GREY .. "VoidHonor isn't loaded|r" } } end
+        local s = H.Quests()
+        local out = {}
+        for _, g in ipairs(s.groups) do
+            local open = 0
+            for _, r in ipairs(g.rows) do if r.state ~= "done" and r.state ~= "gone" then open = open + 1 end end
+            out[#out + 1] = { a = CYAN .. g.name .. "|r" .. K.GREY .. ("  (%d of %d to do)"):format(open, #g.rows) .. "|r" }
+            for _, r in ipairs(g.rows) do
+                local q, st = r.q, QSTATE[r.state] or QSTATE.open
+                local who = (r.state == "log" and q.turnin ~= "" and ("hand in: " .. q.turnin)) or (q.giver ~= "" and q.giver) or ""
+                -- no giver anywhere: say so, instead of a row that looks clickable and goes nowhere (in game 2026-11-28)
+                if who == "" and r.state == "gone" then who = "may not be in WoW Forever"
+                elseif who == "" and (r.state == "open" or r.state == "repeat") then who = "giver not known yet" end
+                local b = H.QuestReward(q)
+                if r.state == "locked" then b = "|cffff9944needs " .. (r.lock or "?") .. "|r" .. (b ~= "" and ("  " .. K.GREY .. b .. "|r") or "") end
+                if who ~= "" then b = b .. K.GREY .. "  \194\183 " .. who .. "|r" end
+                -- the tooltip names where the click goes: the turn-in for a quest in your log, else the giver
+                local toTurnin = r.state == "log" and q.tm ~= nil
+                local dm, dwho = (toTurnin and q.tm or q.m), (toTurnin and q.turnin or q.giver)
+                local mapName = dm and C_Map and C_Map.GetMapInfo and (C_Map.GetMapInfo(dm) or {}).name
+                out[#out + 1] = { t = st[2] .. st[1] .. "|r", a = (r.state == "done" and K.GREY or "|cffffffff") .. q[1] .. "|r", b = b,
+                    tip = (dwho ~= "" and ((toTurnin and "Hand in: " or "") .. dwho .. (mapName and (", " .. mapName) or "")) or "giver not known yet")
+                        .. (dm and "\nClick: the way there." or ""),
+                    onClick = q.m and function() H.QuestGo(r) end or nil }
+            end
+        end
+        if #out == 0 then out[1] = { a = K.GREY .. "no PvP quests known|r" } end
+        return out
+    end)
+end
+
 local function SettingsBuild(host)
     local function C() return HH().Char() end
     local blocks = {
+        { title = "Battleground box", items = {
+            { "check", "Show the box in battlegrounds", function() local d = VoidHonorDB and VoidHonorDB.bgbox; return not (d and d.off) end,
+              function(on) local H = HH(); if H and H.BgSlash then H.BgSlash(on and "box on" or "box off") end end,
+              "A thin strip at the top of the screen in every battleground: the score, Shout plan and Voice. Open it for the call buttons (Inc, Inc 3+, Help, Safe per base). Every call is your click, sent to battleground chat." },
+            { "button", "Set my voice link", function() local H = HH(); if H and H.AskVoiceLink then H.AskVoiceLink() end end,
+              "Your own Discord invite. The Voice button in the box posts it to battleground chat when you click it." },
+        } },
         { title = "Chat", items = {
             { "check", "A chat line when Rank Points or Honor change", function() return C().chat ~= false end, function(on) C().chat = on end,
               "\"+500 Rank Points, +300 Honor - Field of Honor: Week 1 (7,175 to this week's cap)\", and why when a weekly gave none." },
@@ -395,6 +524,8 @@ ns.RegisterPage("VoidHonor", {
             { key = "log", label = "Did it count", build = LogBuild },
             { key = "bgs", label = "Battlegrounds", build = BgBuild },
             { key = "world", label = "World PvP", build = WorldBuild },
+            { key = "shop", label = "Honor shop", build = ShopBuild },
+            { key = "quests", label = "PvP quests", build = QuestsBuild },
         }
         -- VoidBounty's lists (Blood debts, Sightings, Most wanted; with writs on: My hunts, Ledger), from its own builders
         local B = BH()

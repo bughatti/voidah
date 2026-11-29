@@ -78,7 +78,7 @@ local ADDONS = {
     { name = "VoidPug",        label = "Pug tracker",   group = 5, games = "r",  cf = 1544051, icon = "Interface\\Icons\\INV_Misc_GroupNeedMore",
       desc = "Pug raid lockouts, and never lose a good pug leader." },
     -- not on CurseForge yet (cf = nil): listed only where it's installed
-    { name = "VoidHonor",      label = "PvP rank",      group = 6, games = "f",  cf = nil,     icon = "Interface\\Icons\\INV_BannerPVP_02",
+    { name = "VoidHonor",      label = "PvP rank",      group = 6, games = "f",  cf = 1835587,    icon = "Interface\\Icons\\INV_BannerPVP_02",
       desc = "Your PvP rank, this week's Rank Points cap, the Field of Honor weeklies, what every battleground really gave, and world PvP: enemies nearby, who killed you, sightings shared with your side." },
     -- foldedInto: moved into that addon (11-27); its tab hides while that one is running
     { name = "VoidBounty",     label = "Bounties",      group = 6, games = "f",  cf = 1798589, foldedInto = "VoidHonor", icon = "Interface\\Icons\\INV_Misc_Bone_HumanSkull_01",
