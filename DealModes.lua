@@ -177,10 +177,20 @@ local function makeList(parent, top, cols, paintRow, onClick)
     return L
 end
 
+-- Item names the list waits for (the user, 2026-11-30: tabs "refreshing every second and pausing the game"): each
+-- missing name is asked for once; only ITS answer repaints the list (any item loading anywhere used to, all the time
+-- at the Auction House); a name that failed to load is never asked for again this session.
+local nameWait, nameAsked, nameDead = {}, {}, {}
+local function askName(item)
+    if nameDead[item] then return end
+    nameWait[item] = true
+    if not nameAsked[item] then nameAsked[item] = true; C_Item.RequestLoadItemDataByID(item) end
+end
+
 -- item icon + quality-colored name into row._icon / a cell
 local function itemCell(row, fs, item, fallback)
     local name, _, quality, _, _, _, _, _, _, tex = C_Item.GetItemInfo(item)
-    if not name then C_Item.RequestLoadItemDataByID(item) end
+    if not name then askName(item) end
     row._icon:SetTexture(tex or select(5, C_Item.GetItemInfoInstant(item)) or 134400)
     fs:SetText(name or fallback or ("Item " .. item))
     local r, g, b = 1, 1, 1
@@ -353,7 +363,9 @@ local function toVendorData()
             local name, _, _, _, _, _, _, _, _, _, sell = C_Item.GetItemInfo(item)
             if not name then
                 pending = pending + 1
-                if pending <= 150 then C_Item.RequestLoadItemDataByID(item) end
+                if pending <= 150 and not nameDead[item] and not nameAsked[item] then
+                    nameAsked[item] = true; C_Item.RequestLoadItemDataByID(item)
+                end
             elseif sell and sell > m then
                 out[#out + 1] = { item = item, ah = m, sell = sell, profit = sell - m,
                     age = AH and AH.GetPriceAge and AH:GetPriceAge(item) }
@@ -711,13 +723,17 @@ function VoidAH_BuildDealModes(parent, below)
         if frames[k] and frames[k].Refresh then frames[k]:Refresh() end
     end)
 
-    -- item names arrive late: repaint the visible list
+    -- item names arrive late: repaint the visible list, for a name it is waiting on (askName), at most once a second
     local ev = CreateFrame("Frame", nil, parent)
     ev:RegisterEvent("GET_ITEM_INFO_RECEIVED")
-    ev:SetScript("OnEvent", function()
+    pcall(ev.RegisterEvent, ev, "ITEM_DATA_LOAD_RESULT")   -- RequestLoadItemDataByID's own answer (Sol 11-30)
+    ev:SetScript("OnEvent", function(_, _, id, ok)
+        if type(id) ~= "number" or not nameWait[id] then return end
+        nameWait[id] = nil
+        if ok == false then nameDead[id] = true return end
         if ev._pending or not parent:IsShown() then return end
         ev._pending = true
-        C_Timer.After(0.4, function()
+        C_Timer.After(1, function()
             ev._pending = nil
             local f = frames[config().dealMode or "below"]
             if f and f.list then f.list:Paint() end
