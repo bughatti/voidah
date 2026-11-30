@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.15.9] — 2026-11-29
+
+- **VoidHub window, Start page:** the weather where you are, next to your zone, with an animated sky behind your name: rain, snow, a sandstorm, the sun by day, or the moon and stars on a clear night.
+- **VoidHub window:** new pictures for VoidHonor (the battleground box with its capture timers) and VoidChat (the Trade board) on the pages of Void addons you don't have yet.
+
 ## [1.15.8] — 2026-11-29
 
 - **Shopping list amounts.** A shopping-list row can carry how many you need, filled by VoidProf's new **Add mats to list** button in the game's profession window. The row shows what's in your bags and bank against it ("12 / 34", green when done), and its Buy button tracks it like the Professions tab does.
