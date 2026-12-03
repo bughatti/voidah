@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.15.11] — 2026-12-03
+
+- **VoidHub window:** VoidDungeon is listed as part of VoidMap now (it moved into VoidMap 0.4.0).
+- **VoidHub window:** the PvP rank page marks your next rank on its bar; with VoidHonor installed, its voidscout.io sharing switches show there too; a new VoidLayer picture.
+
 ## [1.15.10] — 2026-11-30
 
 - **Deals lists no longer repaint whenever any item loads** at the Auction House: only when a name they're waiting for arrives, at most once a second.
