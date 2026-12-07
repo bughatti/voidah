@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.15.12] — 2026-12-07
+
+- **WoW Forever: extra stacks of your class items can be listed.** One full stack of Blinding Powder, Flash Powder, poisons and other class reagents stays off the Sell list (whole stacks, the fullest first); the stacks past that are offered like any other item.
+- **The Sell list shows everything while a full scan runs.** For about 30 seconds after opening the Auction House, while Blizzard prepares the full scan, the game says "can't be posted" for almost every bag item, and VoidAH believed it: the list showed a handful of items until you switched tabs or reopened. It now ignores that answer during a scan (soulbound, quest items and your tools still stay off) and rebuilds the list once the scan ends, sorted by the new prices.
+- **No more freezes when a full scan finishes.** Reading the ~200,000 listings, pricing every item, and the time-of-day and "what sold" steps now each take only a few milliseconds per frame (it used to freeze for up to a second at the end). The Scan tab shows each step.
+- **Sell and Deals no longer flicker during a scan.** A full scan makes the game load item info for the whole Auction House and drop other items from its memory, so the lists briefly lost names and icons and split stacks into separate rows, then snapped back. VoidAH now keeps what it has already learned about each item, and the Sell list redraws only when something you'd see actually changed.
+- **A search the game never answers no longer holds up the others.**
+
 ## [1.15.11] — 2026-12-03
 
 - **VoidHub window:** VoidDungeon is listed as part of VoidMap now (it moved into VoidMap 0.4.0).

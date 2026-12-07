@@ -46,6 +46,7 @@ AH.SafeMul            = VLSecrets.SafeMul
 local FULL_SCAN_COOLDOWN   = 900          -- 15 min
 local BATCH_SIZE           = 500          -- items per tick in full scan
 local BATCH_INTERVAL       = 0.01         -- seconds between batches
+local SCAN_FRAME_MS        = 8            -- full scan: milliseconds of reading per frame (keeps the game smooth)
 local HISTORY_DAYS         = 14
 local DAY_SECONDS          = 86400
 local CATEGORY_DELAY       = 3            -- seconds between category scans
@@ -72,6 +73,24 @@ local throttleReady = true
 -- Waited this long for it: send anyway (Blizzard's own AH window never waits; the server queues or drops the message,
 -- and a drop is retried, _OnThrottleDropped).
 local STUCK_SECS = 5
+
+-- TEMP diagnosis (2026-12-04, the user: "its the whole ah locking up waiting for a scan then i have to close and open
+-- it back up" / "its the full ah scan"): a timeline of each AH visit (full scan asked, data in, processing time, every
+-- search sent and answered) in VoidUIAuctionDB.aTrace, last 3 visits, 300 lines each. Remove once the cause is known.
+local traceVisit
+function AH.Trace(fmt, ...)
+    if not traceVisit then return end
+    local ok, msg = pcall(string.format, fmt, ...)
+    local lines = traceVisit.lines
+    if #lines < 300 then lines[#lines + 1] = ("+%.1f %s"):format(GetTime() - traceVisit.t0, ok and msg or fmt) end
+end
+local function traceStart()
+    if type(VoidUIAuctionDB) ~= "table" then return end
+    VoidUIAuctionDB.aTrace = VoidUIAuctionDB.aTrace or {}
+    traceVisit = { at = date("%m-%d %H:%M:%S"), t0 = GetTime(), lines = {} }
+    table.insert(VoidUIAuctionDB.aTrace, 1, traceVisit)
+    for i = #VoidUIAuctionDB.aTrace, 4, -1 do VoidUIAuctionDB.aTrace[i] = nil end
+end
 
 ----------------------------------------------------------------------
 -- Safe callback helper (prints errors instead of swallowing them)
@@ -532,9 +551,12 @@ function AH:_TryDequeue()
         throttleReady = false
         local func = table.remove(throttleQueue, 1)
         self._inFlight = func
-        -- (No timer to move on when no answer comes: a drop event names no message, so a late drop of this one
-        -- would retry the NEXT one, maybe a purchase or a post. Sol 11-23. Stuck on the laptop was the ready
-        -- signal, with nothing in flight: handled above.)
+        AH.Trace("sent a queued search (%d more waiting, full scan %s)", #throttleQueue, self.scanning and tostring(self.scanType) or "off")
+        self._sendNo = (self._sendNo or 0) + 1
+        self:_WatchInFlight(func, self._sendNo)
+        -- (A drop event names no message, so a late drop of a request the watchdog gave up on retries the NEXT one.
+        -- Every queued job is a search (posts and purchases are sent directly on a click), so at worst a search
+        -- is sent twice. Sol 11-23 / 12-04.)
         local ok, err = pcall(func)
         if not ok then
             print("|cffff0000VoidAH|r: Throttle error: " .. tostring(err))
@@ -549,13 +571,51 @@ function AH:_TryDequeue()
 end
 
 function AH:_OnThrottleReady()
+    AH.Trace("game: ready for the next search (%d waiting)", #throttleQueue)
     throttleReady = true
     self:_TryDequeue()
+end
+
+-- The answer to a sent request can fail to come too (the user, 2026-12-04: "its the whole ah locking up waiting for a
+-- scan then i have to close and open it back up"): no AUCTION_HOUSE_THROTTLED_SYSTEM_READY after a search, so every
+-- later search waited until the AH was closed. Everything in this queue is a search or a list request (browse, item
+-- search, owned auctions; posts and purchases are sent directly on a click, never queued), so moving on can at worst
+-- repeat a search, never a purchase. After STUCK_SECS: move on when the game says it's ready; after 3x, move on anyway
+-- (like the not-ready wait above). The abandoned request is forgotten (_inFlight = nil), so a late drop of it retries
+-- nothing. Each time it steps in is kept in VoidUIAuctionDB.queueStalls (last 10) to see how often it happens.
+function AH:_WatchInFlight(func, sendNo)
+    if not C_Timer then return end
+    local sentAt = GetTime()
+    local session = self.openedAt
+    local function check()
+        -- answered (ready came, or the next request is already out), or the AH was closed / reopened. sendNo: a
+        -- dropped search is sent again as the SAME function, and this send's timer must not judge that retry (Sol 12-04).
+        if throttleReady or self._inFlight ~= func or self._sendNo ~= sendNo or not self.ahOpen or self.openedAt ~= session then return end
+        local waited = GetTime() - sentAt
+        local ready = not C_AuctionHouse.IsThrottledMessageSystemReady or C_AuctionHouse.IsThrottledMessageSystemReady()
+        if ready or waited >= STUCK_SECS * 3 then
+            local db = VoidUIAuctionDB
+            if type(db) == "table" then
+                db.queueStalls = db.queueStalls or {}
+                table.insert(db.queueStalls, 1, { t = date("%m-%d %H:%M:%S"), waited = math.floor(waited * 10) / 10,
+                    ready = ready and true or false, queued = #throttleQueue })
+                for i = #db.queueStalls, 11, -1 do db.queueStalls[i] = nil end
+            end
+            AH.Trace("no answer after %.1fs (game ready: %s): moving on", waited, tostring(ready))
+            self._inFlight = nil
+            throttleReady = true
+            self:_TryDequeue()
+            return
+        end
+        C_Timer.After(STUCK_SECS, check)
+    end
+    C_Timer.After(STUCK_SECS, check)
 end
 
 -- Throttle-drop event handlers. Without these, queries silently disappear
 -- when the AH throttle buffer fills (e.g., full scan + shopping scan overlap).
 function AH:_OnThrottleDropped()
+    AH.Trace("game: dropped the last search")
     -- The previously-dispatched query was dropped server-side. Put it back at
     -- the front (up to 3 tries) -- moving on lost it for good, leaving buy
     -- listings stuck on "Loading..." and sell prices that never arrived.
@@ -618,6 +678,7 @@ function AH:StartFullScan()
     -- behind searches the game never let through (WoW Forever laptop, 2026-11-23: "scanning" with nothing asked for).
     do
         VoidUIAuctionDB._lastReplicateCall = time()
+        AH.Trace("full scan asked for")
         local ok, err = pcall(C_AuctionHouse.ReplicateItems)
         if not ok then print("|cffff0000VoidAH|r: Full scan request failed: " .. tostring(err)) end
         -- Watchdog: if Blizzard never answers (request inside its 15-min window,
@@ -646,51 +707,61 @@ function AH:_ProcessReplicateBatch(startIndex, totalCount)
         return
     end
 
-    local endIndex = math.min(startIndex + BATCH_SIZE - 1, totalCount - 1)
-
-    for i = startIndex, endIndex do
-        local ok, data = pcall(function()
-            -- GetReplicateItemInfo returns 18 values (0-indexed)
-            local name, texture, count, qualityID, usable, level, levelType,
-                  minBid, minIncrement, buyoutPrice, bidAmount, highBidder,
-                  bidderFullName, owner, ownerFullName, saleStatus, itemID, hasAllInfo =
-                  C_AuctionHouse.GetReplicateItemInfo(i)
-            return {
-                itemID = itemID,
-                buyout = buyoutPrice,
-                count = count or 1,
-                name = name,
-                -- time-left band (0-3): tells a sale from an expiry between two scans (Sales.lua)
-                band = C_AuctionHouse.GetReplicateItemTimeLeft and C_AuctionHouse.GetReplicateItemTimeLeft(i),
-            }
-        end)
+    -- Read by time, not a fixed count: up to SCAN_FRAME_MS a frame (2026-12-04, the user: "the whole ah locking up
+    -- waiting for a scan"; a Forever full scan is ~208,000 listings). The old loop built a closure and a table per
+    -- listing and redrew the Scan tab after every 500.
+    local getInfo, getBand = C_AuctionHouse.GetReplicateItemInfo, C_AuctionHouse.GetReplicateItemTimeLeft
+    local qtyT, nT, nameT = self._scanQty or {}, self._scanN or {}, self._scanName or {}
+    self._scanQty, self._scanN, self._scanName = qtyT, nT, nameT
+    local minT = self._scanMin or {}
+    self._scanMin = minT
+    local unitPrice = VoidAH_Money and VoidAH_Money.ReplicateUnitPrice
+    local safeNum = VoidLib.Secrets.SafeNum
+    local clock = debugprofilestop
+    local started = clock and clock()
+    local endIndex = startIndex - 1
+    local i = startIndex
+    while i <= totalCount - 1 do
+        -- GetReplicateItemInfo (0-indexed): name, texture, count, quality, usable, level, levelType, minBid,
+        -- minIncrement, buyout, bidAmount, highBidder, bidderFullName, owner, ownerFullName, saleStatus, itemID, ...
+        local ok, name, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = pcall(getInfo, i)
         -- every listing, also bid-only ones: how many are up and in how many auctions, and
         -- the name, for VoidAH's "Auction House anywhere" window (2026-11-09)
-        if ok and data and data.itemID then
-            self._scanQty = self._scanQty or {}
-            self._scanN = self._scanN or {}
-            self._scanName = self._scanName or {}
-            self._scanQty[data.itemID] = (self._scanQty[data.itemID] or 0) + (data.count or 1)
-            self._scanN[data.itemID] = (self._scanN[data.itemID] or 0) + 1
-            if type(data.name) == "string" and data.name ~= "" then self._scanName[data.itemID] = data.name end
+        if ok and itemID then
+            count = count or 1
+            qtyT[itemID] = (qtyT[itemID] or 0) + count
+            nT[itemID] = (nT[itemID] or 0) + 1
+            if type(name) == "string" and name ~= "" then nameT[itemID] = name end
+            if buyout and buyout > 0 then
+                -- Every listing seen THIS scan (never the stored price: a price could only ever go DOWN).
+                -- Priced at the finish by AH.MarketPrice: not simply the lowest one (2026-11-21).
+                local perUnit = unitPrice and unitPrice(buyout, count) or math.floor(buyout / math.max(1, count))
+                -- time-left band (0-3): tells a sale from an expiry between two scans (Sales.lua)
+                local band
+                if getBand then
+                    local okB, b = pcall(getBand, i)
+                    if okB then band = b end
+                end
+                local list = minT[itemID]
+                if not list then list = {}; minT[itemID] = list end
+                list[#list + 1] = { perUnit, count, safeNum(band), buyout }
+            end
         end
-        if ok and data and data.itemID and data.buyout and data.buyout > 0 then
-            -- Every listing seen THIS scan (never the stored price: a price could only ever go DOWN).
-            -- Priced at the finish by AH.MarketPrice: not simply the lowest one (2026-11-21).
-            local perUnit = VoidAH_Money and VoidAH_Money.ReplicateUnitPrice(data.buyout, data.count)
-                or math.floor(data.buyout / math.max(1, data.count or 1))
-            self._scanMin = self._scanMin or {}
-            local list = self._scanMin[data.itemID]
-            if not list then list = {}; self._scanMin[data.itemID] = list end
-            list[#list + 1] = { perUnit, data.count or 1, VoidLib.Secrets.SafeNum(data.band), data.buyout }
-        end
+        endIndex = i
+        i = i + 1
+        if (i - startIndex) % 100 == 0 and (not started or clock() - started >= SCAN_FRAME_MS) then break end
+        if not started and i - startIndex >= BATCH_SIZE then break end
     end
 
     self.scanProcessed = endIndex + 1
     self.scanProgress = self.scanProcessed / totalCount
 
-    -- Wrap UI callback in pcall so errors don't break the batch chain
-    if AH.OnScanProgress then SafeCall(AH.OnScanProgress, AH, self.scanProgress) end
+    -- The Scan tab / status bar at most 4 times a second (and at the end). SafeCall so a UI error can't break the chain.
+    local now = GetTime()
+    if AH.OnScanProgress and (endIndex >= totalCount - 1 or now - (self._progressAt or 0) >= 0.25) then
+        self._progressAt = now
+        SafeCall(AH.OnScanProgress, AH, self.scanProgress)
+    end
 
     if endIndex < totalCount - 1 then
         local gen = self._scanGen
@@ -703,53 +774,143 @@ function AH:_ProcessReplicateBatch(startIndex, totalCount)
     end
 end
 
+-- Pricing the scan, also by time (2026-12-04: ~7,500 items in one go froze the game for 1.2 s at the end of every
+-- scan, measured). SCAN_FRAME_MS a frame; the scan stays "running" (AH.scanning, _processingBatch) until it's done,
+-- so nothing starts a second one. Closing the AH mid-way finishes the rest at once (AbortScan): the prices belong
+-- to the house that's still open then.
 function AH:_FinishFullScan()
-    -- Every item listed right now gets today's market price (up OR down), dumps left out (AH.MarketPrice).
-    local qty, n, names = self._scanQty or {}, self._scanN or {}, self._scanName or {}
+    AH.Trace("full scan: all %d listings read, pricing them", self.scanTotal or 0)
+    local ids = {}
+    for itemID in pairs(self._scanMin or {}) do ids[#ids + 1] = itemID end
+    self._pricing = { ids = ids, i = 1, log = {}, logged = 0, usuals = {}, frames = 0, ms = 0,
+        qty = self._scanQty or {}, n = self._scanN or {}, names = self._scanName or {} }
+    self:_PriceStep()
+end
+
+-- One item: today's market price (up OR down), dumps left out (AH.MarketPrice).
+local function priceOne(self, p, itemID, list)
+    local usual, nDays = self:GetMarketMean(itemID, 7)
+    -- each item's usual price BEFORE this scan changed today's low (Times.lua: cheapest by time)
+    if usual and (nDays or 0) >= 3 then p.usuals[itemID] = usual end
+    local price, info, rows = AH.MarketPrice(list, (nDays or 0) >= 3 and usual or nil)
+    if not price then return end
+    self:SetPrice(itemID, price, p.qty[itemID], p.n[itemID], p.names[itemID], info and info.min)
     -- the last scan's dump calls, to check the rule against real listings (2026-11-21): itemID -> "price|levels"
     -- with the cheapest 12 price levels as "unit:qty"; replaced every full scan, at most 400 items
-    local log, logged = {}, 0
-    local usuals = {}   -- each item's usual price BEFORE this scan changed today's low (Times.lua: cheapest by time)
-    for itemID, list in pairs(self._scanMin or {}) do
-        local usual, nDays = self:GetMarketMean(itemID, 7)
-        if usual and (nDays or 0) >= 3 then usuals[itemID] = usual end
-        local price, info, rows = AH.MarketPrice(list, (nDays or 0) >= 3 and usual or nil)
-        if price then
-            self:SetPrice(itemID, price, qty[itemID], n[itemID], names[itemID], info and info.min)
-            if info and info.lowN > 0 and logged < 400 and rows then
-                local levels, last = {}, nil
-                for _, r in ipairs(rows) do
-                    if r[1] == last then
-                        levels[#levels] = r[1] .. ":" .. (tonumber(levels[#levels]:match(":(%d+)$")) + r[2])
-                    elseif #levels < 12 then
-                        levels[#levels + 1] = r[1] .. ":" .. r[2]
-                        last = r[1]
-                    else
-                        break
-                    end
-                end
-                log[itemID] = price .. "|" .. table.concat(levels, ",")
-                logged = logged + 1
+    if info and info.lowN > 0 and p.logged < 400 and rows then
+        local levels, last = {}, nil
+        for _, r in ipairs(rows) do
+            if r[1] == last then
+                levels[#levels] = r[1] .. ":" .. (tonumber(levels[#levels]:match(":(%d+)$")) + r[2])
+            elseif #levels < 12 then
+                levels[#levels + 1] = r[1] .. ":" .. r[2]
+                last = r[1]
+            else
+                break
             end
         end
+        p.log[itemID] = price .. "|" .. table.concat(levels, ",")
+        p.logged = p.logged + 1
     end
+end
+
+-- allAtOnce: closing the AH (AbortScan) or no frame clock (tests).
+function AH:_PriceStep(allAtOnce)
+    local p = self._pricing
+    if not p then return end
+    local clock = debugprofilestop
+    local started = clock and clock()
+    local scanMin = self._scanMin or {}
+    local ids = p.ids
+    while p.i <= #ids do
+        local id = ids[p.i]
+        p.i = p.i + 1
+        if scanMin[id] then priceOne(self, p, id, scanMin[id]) end
+        if not allAtOnce and started and p.i % 25 == 0 and clock() - started >= SCAN_FRAME_MS then break end
+    end
+    p.frames = p.frames + 1
+    if started then p.ms = p.ms + (clock() - started) end
+    if p.i <= #ids then
+        C_Timer.After(0, function()
+            if self._pricing == p then self:_PriceStep() end
+        end)
+        return
+    end
+    self._pricing = nil
+    AH.Trace("full scan: priced %d items in %d frames (%d ms of work)", #ids, p.frames, math.floor(p.ms))
+    self:_FinishFullScanWork(p, allAtOnce)
+end
+
+-- The steps after pricing run as coroutines that pause when the frame's time is used up (AH.MaybeYield, called in
+-- their loops). Measured 2026-12-04 on WoW Forever: time-of-day prices 197 ms + sales 536 ms in ONE frame, a 0.7 s
+-- freeze as every scan ended. No pcall inside a step (Lua 5.1 can't yield across one): coroutine.resume catches an
+-- error and the next step runs. Outside a step, or finishing at once (closing the AH), MaybeYield does nothing.
+local yieldOn, yieldStart, yieldCalls = false, 0, 0
+function AH.MaybeYield()
+    if not yieldOn then return end
+    yieldCalls = yieldCalls + 1
+    if yieldCalls % 20 ~= 0 then return end
+    if debugprofilestop() - yieldStart >= SCAN_FRAME_MS and coroutine.running() then coroutine.yield() end
+end
+
+-- After pricing: logs, then watched items, time of day and sales (in slices), then scan time and the UI.
+function AH:_FinishFullScanWork(p, allAtOnce)
+    p = p or { log = {}, usuals = {} }
+    local usuals = p.usuals
     if type(VoidUIAuctionDB) == "table" and self._scanMin then
-        VoidUIAuctionDB._marketLog = { t = time(), rule = AH.MARKET_RULE, items = log }
+        VoidUIAuctionDB._marketLog = { t = time(), rule = AH.MARKET_RULE, items = p.log }
     end
-    -- watched items (the shopping list, Watch.lua): log each one's cheapest price and count, none-up included, and
-    -- alert at or under your max
-    if self._scanMin and AH.Watch then pcall(AH.Watch.FullScan, self._scanMin) end
-    -- every item: this scan's cheapest vs its usual price, by server time of day (Times.lua)
-    if self._scanMin and AH.Times then
-        pcall(AH.Times.FullScan, self._scanMin, function(id) return usuals[id] end, self._scanDataAt or time())
-    end
-    -- what sold since this house's last scan (Sales.lua: listings gone while they still had time left)
+    local scanMin, dataAt, house = self._scanMin, self._scanDataAt or time(), HouseKey()
     self._salesFound = nil
-    if self._scanMin and AH.SalesFromScan then
-        -- timed when the data ARRIVED (the bands were read then), not when processing finished (Sol)
-        local ok, found = pcall(AH.SalesFromScan, HouseKey(), self._scanMin, self._scanDataAt or time())
-        if ok then self._salesFound = found end
+    self._finishing = { i = 1, frames = 0, steps = {
+        -- watched items (the shopping list, Watch.lua): log each one's cheapest price and count, none-up included,
+        -- and alert at or under your max
+        { "watched items", function() if scanMin and AH.Watch then AH.Watch.FullScan(scanMin) end end },
+        -- every item: this scan's cheapest vs its usual price, by server time of day (Times.lua)
+        { "time-of-day prices", function()
+            if scanMin and AH.Times then AH.Times.FullScan(scanMin, function(id) return usuals[id] end, dataAt) end
+        end },
+        -- what sold since this house's last scan (Sales.lua: listings gone while they still had time left); timed
+        -- when the data ARRIVED (the bands were read then), not when processing finished (Sol)
+        { "sales", function()
+            if scanMin and AH.SalesFromScan then self._salesFound = AH.SalesFromScan(house, scanMin, dataAt) end
+        end },
+    } }
+    self:_FinishStep(allAtOnce)
+end
+
+function AH:_FinishStep(allAtOnce)
+    local f = self._finishing
+    if not f then return end
+    local clock = debugprofilestop
+    yieldOn = (not allAtOnce) and clock ~= nil
+    yieldStart, yieldCalls = clock and clock() or 0, 0
+    f.frames = f.frames + 1
+    while f.i <= #f.steps do
+        local step = f.steps[f.i]
+        if not f.co then f.co, f.ms = coroutine.create(step[2]), 0 end
+        local t0 = clock and clock()
+        local ok, err = coroutine.resume(f.co)
+        if t0 then f.ms = f.ms + (clock() - t0) end
+        if not ok then
+            AH.Trace("full scan: %s failed: %s", step[1], tostring(err))
+        end
+        if ok and coroutine.status(f.co) ~= "dead" then
+            -- paused: the frame's time is used up, carry on next frame
+            yieldOn = false
+            C_Timer.After(0, function() if self._finishing == f then self:_FinishStep() end end)
+            return
+        end
+        AH.Trace("full scan: %s took %d ms of work", step[1], math.floor(f.ms or 0))
+        f.co, f.i = nil, f.i + 1
     end
+    yieldOn = false
+    self._finishing = nil
+    AH.Trace("full scan: after-pricing steps done in %d frames", f.frames)
+    self:_FinishFullScanEnd()
+end
+
+function AH:_FinishFullScanEnd()
     self._scanMin, self._scanQty, self._scanN, self._scanName = nil, nil, nil, nil
     self.scanning = false
     self.scanType = nil
@@ -952,6 +1113,12 @@ end
 -- Abort scan
 ----------------------------------------------------------------------
 function AH:AbortScan()
+    -- every listing is read and only the pricing is left: finish it now (one short pause) rather than lose the scan
+    if self._pricing or self._finishing then
+        self:ClearThrottleQueue()   -- before finishing: its end sends what's queued, and the AH is closing (Sol 12-04)
+        if self._pricing then self:_PriceStep(true) else self:_FinishStep(true) end
+        return
+    end
     if self.scanning then
         self.scanning = false
         self.scanType = nil
@@ -1042,6 +1209,8 @@ end
 function mod:OnEvent(event, ...)
     if event == "AUCTION_HOUSE_SHOW" then
         AH.ahOpen = true
+        AH.openedAt = GetTime()   -- TEMP diagnosis 12-04 (AuctionUI sellDiag): seconds since the AH opened
+        traceStart()   -- TEMP diagnosis 12-04: this visit's timeline
         AH.openHouse = IS_FOREVER and AH:HouseHere() or nil   -- prices read and written for THIS house until it closes
         AH.sessionStartGold = GetMoney()
         AH:ClearThrottleQueue()
@@ -1062,6 +1231,7 @@ function mod:OnEvent(event, ...)
         if AH.OnAHShow then SafeCall(AH.OnAHShow, AH) end
 
     elseif event == "AUCTION_HOUSE_CLOSED" then
+        AH.Trace("AH closed (full scan %s)", AH.scanning and tostring(AH.scanType) or "off")
         AH.ahOpen = false
         AH:AbortScan()
         AH.openHouse = nil   -- after the scan stopped: nothing more is written for that house
@@ -1071,6 +1241,13 @@ function mod:OnEvent(event, ...)
         if AH.OnAHClose then SafeCall(AH.OnAHClose, AH) end
 
     elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
+        -- (the game sends this event ~300 times in a row: one line for the first repeat only, 12-04 trace filled up)
+        -- (and after the scan the game sends it ~300 more times, ignored below: not logged either)
+        if AH.scanning and (not AH._processingBatch or not AH._traceRepeat) then
+            AH._traceRepeat = AH._processingBatch and true or nil
+            AH.Trace("game: full scan data (%s listings, %s)", tostring(C_AuctionHouse.GetNumReplicateItems and C_AuctionHouse.GetNumReplicateItems()),
+                AH._processingBatch and "already reading; more repeats not logged" or "new")
+        end
         if AH.scanning and AH.scanType == "full" and not AH._processingBatch then
             AH._processingBatch = true
             AH._scanDataAt = time()   -- the moment the listings (and their time-left bands) were read
@@ -1085,6 +1262,7 @@ function mod:OnEvent(event, ...)
 
     elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED"
         or event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" then
+        AH.Trace("game: browse results (%s)", event)
         if AH.scanning and AH.scanType == "browse" then
             AH:_ProcessBrowseResults()
         end
@@ -1098,9 +1276,11 @@ function mod:OnEvent(event, ...)
         AH:_OnThrottleReady()
 
     elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
+        AH.Trace("game: item search results")
         if AH.OnItemSearchResults then AH:OnItemSearchResults(...) end
 
     elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
+        AH.Trace("game: commodity search results")
         if AH.OnCommoditySearchResults then AH:OnCommoditySearchResults(...) end
 
     elseif event == "OWNED_AUCTIONS_UPDATED" then

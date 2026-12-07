@@ -19,6 +19,8 @@
 ----------------------------------------------------------------------
 local AH = VoidUI and VoidUI.AH
 if not AH then return end
+-- a full scan's sales step pauses here when its frame time is used up (Auction.lua AH.MaybeYield)
+local function maybeYield() if AH.MaybeYield then AH.MaybeYield() end end
 
 local SALES_VER = 4   -- bump when the counting changes: older sales data is dropped (3: not above a price that stayed up;
                       -- 4: not when as many new units came up cheaper, a reprice)
@@ -90,6 +92,7 @@ local function prune(now)
     local cut = now - KEEP_DAYS * 86400
     for house, per in pairs(VoidUIAuctionDB._sold or {}) do
         for id, list in pairs(per) do
+            maybeYield()
             while list[1] and list[1][1] < cut do table.remove(list, 1) end
             if #list == 0 then per[id] = nil end
         end
@@ -112,7 +115,7 @@ function AH.SalesFromScan(house, lists, now)
     if db._salesVer ~= SALES_VER then db._sold, db._snap, db._obs, db._salesVer = nil, nil, nil, SALES_VER end
     db._snap = db._snap or {}
     local cur = {}
-    for itemID, list in pairs(lists) do cur[itemID] = group(list) end
+    for itemID, list in pairs(lists) do cur[itemID] = group(list); maybeYield() end
     local prev = db._snap[house]
     local found
     if prev and prev.t and now > prev.t and now - prev.t <= MAX_GAP and type(prev.items) == "table" then
@@ -124,6 +127,7 @@ function AH.SalesFromScan(house, lists, now)
         table.insert(db._obs[house], { prev.t, now, AH.Times and AH.Times.Offset() or nil })
         local gap, mid = now - prev.t, math.floor((prev.t + now) / 2)
         for idKey, s in pairs(prev.items) do
+            maybeYield()   -- a slice per frame (Auction.lua _FinishStep)
             local itemID = tonumber(idKey) or idKey
             local after = cur[itemID] or {}
             local before = decode(s)
@@ -184,6 +188,7 @@ function AH.SalesFromScan(house, lists, now)
     prune(now)
     local items = {}
     for itemID, g in pairs(cur) do
+        maybeYield()
         local s = encode(g)
         if s ~= "" then items[itemID] = s end
     end

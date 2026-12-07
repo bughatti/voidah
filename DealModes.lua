@@ -187,9 +187,21 @@ local function askName(item)
     if not nameAsked[item] then nameAsked[item] = true; C_Item.RequestLoadItemDataByID(item) end
 end
 
+-- name / quality / icon once known, kept: a full scan makes the game drop items from its own cache, and the list
+-- then flashed "Item 12345" and repainted as the names came back (the user, 2026-12-04: Deals "redrew while scanning")
+local shown = {}
+
 -- item icon + quality-colored name into row._icon / a cell
 local function itemCell(row, fs, item, fallback)
-    local name, _, quality, _, _, _, _, _, _, tex = C_Item.GetItemInfo(item)
+    local name, quality, tex
+    local k = shown[item]
+    if k then
+        name, quality, tex = k[1], k[2], k[3]
+    else
+        local _
+        name, _, quality, _, _, _, _, _, _, tex = C_Item.GetItemInfo(item)
+        if name then shown[item] = { name, quality, tex } end
+    end
     if not name then askName(item) end
     row._icon:SetTexture(tex or select(5, C_Item.GetItemInfoInstant(item)) or 134400)
     fs:SetText(name or fallback or ("Item " .. item))

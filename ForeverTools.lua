@@ -165,20 +165,34 @@ end
 
 -- ONE copy is kept, not every copy (the user, 2026-11-10: "for example i get a better pole", "or what if
 -- someone makes poles"). Per kind (the same need, e.g. every Mining tool, every fishing pole): the one you
--- have equipped, else the highest item level in your bags; the rest are spares you can sell. Stackables
--- (Flash Powder, wood, candles...) are all kept: you use them up. Rebuilt when bags or gear change.
+-- have equipped, else the highest item level in your bags; the rest are spares you can sell.
+-- Stackables (Flash Powder, Blinding Powder, poisons, candles...) you use up: ONE FULL STACK is kept, whole
+-- stacks only, fullest first; the stacks past that are spares you can sell (the user, 2026-12-07: lockboxes in
+-- BRD drop Blinding Powder, "i dont need 20 stacks of it"). Rebuilt when bags or gear change.
 local kept, dirty = {}, true
 local function KindOf(itemID)
     if KIND[itemID] then return KIND[itemID] end
     if NEED[itemID] then return "id" .. itemID end
     return "Fishing"   -- ToolNeeded already said it's needed, so a non-listed item is a fishing pole
 end
+-- max stack size, or nil while it isn't loaded
+local function MaxStack(itemID)
+    local ok, n = pcall(C_Item.GetItemMaxStackSizeByID, itemID)
+    if not (ok and type(n) == "number") or (issecretvalue and issecretvalue(n)) then return nil end
+    return n
+end
 -- Stack size not loaded yet counts as stackable: every copy kept until it loads (GET_ITEM_INFO_RECEIVED
 -- rebuilds), so a second stack of powder is never left sellable (Sol review).
 local function Stackable(itemID)
-    local ok, n = pcall(C_Item.GetItemMaxStackSizeByID, itemID)
-    if not (ok and type(n) == "number") or (issecretvalue and issecretvalue(n)) then return true end
-    return n > 1
+    local n = MaxStack(itemID)
+    return not n or n > 1
+end
+-- how many are in this slot; 0 when unknown (an unknown stack doesn't count toward the full stack: more is kept)
+local function Count(bag, slot)
+    local info = C_Container.GetContainerItemInfo and C_Container.GetContainerItemInfo(bag, slot)
+    local n = info and info.stackCount
+    if type(n) ~= "number" or (issecretvalue and issecretvalue(n)) then return 0 end
+    return n
 end
 local function Level(itemID)
     local _, _, _, lvl = C_Item.GetItemInfo(itemID)
@@ -186,7 +200,7 @@ local function Level(itemID)
 end
 local function Rebuild()
     kept, dirty = {}, false
-    local best = {}
+    local best, stacks = {}, {}
     for inv = 16, 18 do   -- an equipped pole / tool is the one in use: every bag copy is a spare
         local id = GetInventoryItemID("player", inv)
         if id and not (issecretvalue and issecretvalue(id)) and ns.ToolNeeded(id) and not Stackable(id) then
@@ -202,7 +216,9 @@ local function Rebuild()
                 if why then
                     local key = bag * 1000 + slot
                     if Stackable(id) then
-                        kept[key] = why
+                        local l = stacks[id] or {}
+                        stacks[id] = l
+                        l[#l + 1] = { key = key, n = Count(bag, slot), why = why }
                     else
                         local kind, score = KindOf(id), Level(id)
                         local b = best[kind]
@@ -214,6 +230,14 @@ local function Rebuild()
     end
     for _, b in pairs(best) do
         if b.key then kept[b.key] = b.why end
+    end
+    for id, l in pairs(stacks) do
+        local full = MaxStack(id)   -- nil = not loaded yet: every stack kept
+        table.sort(l, function(a, b) if a.n ~= b.n then return a.n > b.n end return a.key < b.key end)
+        local have = 0
+        for _, s in ipairs(l) do
+            if not full or have < full then kept[s.key] = s.why; have = have + s.n end
+        end
     end
 end
 

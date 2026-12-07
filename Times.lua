@@ -230,6 +230,7 @@ function T.FullScan(scan, usualOf, t)
     t = t or time()
     local house = AH:HouseKey()
     for itemID, rows in pairs(scan) do
+        if AH.MaybeYield then AH.MaybeYield() end   -- a slice per frame (Auction.lua _FinishStep)
         local usual = usualOf(itemID)
         if usual and usual > 0 then
             local lo

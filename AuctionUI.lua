@@ -305,6 +305,27 @@ local filtersDirty          -- filters changed while viewing listings: "client" 
 local SendCategoryBrowseQuery
 local BuildSellableBagItems
 local RefreshSellItemList
+-- What never changes about an item (name, quality, stack size, icon, vendor price...), kept once the game has told
+-- us. A full scan makes the game load ~200,000 listings' items and drop others from its own cache, your bag items
+-- among them: the Sell list then rebuilt with nameless rows and unmerged stacks for a moment, and snapped back
+-- (the user, 2026-12-04: "flickered for a sec everytime i came back to it"). This copy doesn't get dropped.
+local itemStaticCache = {}
+local function ItemStatic(itemID)
+    local s = itemStaticCache[itemID]
+    if s then return s end
+    local name, _, quality, _, _, _, subClassName, maxStack, _, icon, sellPrice, _, _, _, _, _, isCraftingReagent = C_Item.GetItemInfo(itemID)
+    if not name then return nil end
+    s = { name = name, quality = quality, subClassName = subClassName, maxStack = maxStack, icon = icon,
+          sellPrice = sellPrice, isCraftingReagent = isCraftingReagent }
+    itemStaticCache[itemID] = s
+    return s
+end
+local QueueSellRebuild          -- automatic Sell-list updates, one per burst (see its definition)
+local sellRebuildPending = false
+local sellShownSig              -- what the Sell list last drew (SellSignature)
+local sellUncachedTries = 0     -- rebuilds in a row that still had item info loading
+local SELL_UNCACHED_TRIES = 6
+local SELL_REBUILD_DELAY = 0.3
 
 ----------------------------------------------------------------------
 -- Profession → reagent subclass mappings (mirrors VoidBags' PROF_REAGENT_MAP)
@@ -2627,21 +2648,25 @@ local scanTip = CreateFrame("GameTooltip", "VoidUI_SellScanTip", nil, "GameToolt
 -- a fallback for quest items, which aren't always flagged as bound.
 local function IsUnsellable(bag, slot)
     local loc = ItemLocation:CreateFromBagAndSlot(bag, slot)
-    if not C_Item.DoesItemExist(loc) then return true end
+    if not C_Item.DoesItemExist(loc) then return "gone" end
     -- WoW Forever: a tool / class item this character needs (ForeverTools.lua, VoidAH's own copy: no
     -- cross-addon reads here) stays off the Sell list. The user, 2026-11-10: the Mining Pick went up in
     -- the middle of a run of recipe listings. A deliberate shift-click still puts it on the Sell tab.
-    if FOREVER_TOOL_KEPT and FOREVER_TOOL_KEPT(bag, slot) then return true end   -- one copy per kind; spares stay sellable
-    if C_Item.IsBound(loc) then return true end
+    if FOREVER_TOOL_KEPT and FOREVER_TOOL_KEPT(bag, slot) then return "tool" end   -- one copy per kind; spares stay sellable
+    if C_Item.IsBound(loc) then return "bound" end
     -- "Warbound until equipped" items aren't bound yet (IsBound = false) but
     -- still can't be listed -- they leaked into the sell list.
-    if C_Item.IsBoundToAccountUntilEquip and C_Item.IsBoundToAccountUntilEquip(loc) then return true end
+    if C_Item.IsBoundToAccountUntilEquip and C_Item.IsBoundToAccountUntilEquip(loc) then return "warbound" end
     -- Blizzard's own "can this be posted?" check (no error popup) catches
     -- anything else the AH refuses.
-    -- Only meaningful while the AH is open (it answers "no" to everything otherwise).
-    if AH and AH.ahOpen and C_AuctionHouse and C_AuctionHouse.IsSellItemValid then
+    -- Only meaningful while the AH is open (it answers "no" to everything otherwise), and not while a full scan
+    -- runs: from the ReplicateItems request until the scan is read, the game answers "no" for nearly every bag item
+    -- (measured 2026-12-04 on WoW Forever: 25 of 30 left out 3.4 s after opening, all 30 back once the scan ended).
+    -- The bound / tooltip checks below still apply then; the list is rebuilt when the scan ends (OnScanComplete).
+    local fullScanOn = AH and AH.scanning and AH.scanType == "full"
+    if AH and AH.ahOpen and not fullScanOn and C_AuctionHouse and C_AuctionHouse.IsSellItemValid then
         local ok, valid = pcall(C_AuctionHouse.IsSellItemValid, loc, false)
-        if ok and valid == false then return true end
+        if ok and valid == false then return "ah-says-no" end
     end
     scanTip:SetOwner(UIParent, "ANCHOR_NONE")
     scanTip:ClearLines()
@@ -2653,15 +2678,30 @@ local function IsUnsellable(bag, slot)
             or text == ITEM_ACCOUNTBOUND              -- "Account Bound" (legacy)
             or text == ITEM_BIND_QUEST)               -- "Quest Item"
         then
-            return true
+            return "tooltip:" .. text
         end
     end
     return false
 end
 
+-- TEMP diagnosis (2026-12-04, the user: the Sell tab "i see very little, then go to another tab then come back and i
+-- see it all", and the Relic Coffer Keys missing): every build keeps what it left out and why, and how long after the
+-- AH opened it ran, in VoidUIAuctionDB.sellDiag (last 6 builds). Remove once the cause is known.
+local function sellDiagStart()
+    local db = VoidUIAuctionDB
+    if type(db) ~= "table" then return nil end
+    db.sellDiag = db.sellDiag or {}
+    local d = { t = date("%H:%M:%S"), since = AH and AH.openedAt and math.floor((GetTime() - AH.openedAt) * 10) / 10 or -1,
+        ahOpen = AH and AH.ahOpen and true or false, out = {}, listed = 0, slots = 0 }
+    table.insert(db.sellDiag, 1, d)
+    for i = #db.sellDiag, 7, -1 do db.sellDiag[i] = nil end
+    return d
+end
+
 BuildSellableBagItems = function()
     wipe(sellBagItems)
     local hasUncached = false
+    local diag = sellDiagStart()
     -- Stackables (mats, flasks...) split across bag slots show as ONE row with the
     -- bag total; the post uses GetAvailablePostCount so it sells all of them.
     local stackRow = {}
@@ -2674,11 +2714,23 @@ BuildSellableBagItems = function()
             local ok, _ = pcall(function()
                 local info = C_Container.GetContainerItemInfo(bag, slot)
                 if not info or not info.itemID then return end
+                if diag then diag.slots = diag.slots + 1 end
                 local loc = ItemLocation:CreateFromBagAndSlot(bag, slot)
                 if not C_Item.DoesItemExist(loc) then return end
-                if IsUnsellable(bag, slot) then return end
-                local name, _, quality, _, _, _, subClassName, maxStack, _, icon, sellPrice, _, _, _, _, _, isCraftingReagent = C_Item.GetItemInfo(info.itemID)
-                if not name then hasUncached = true end
+                local why = IsUnsellable(bag, slot)
+                if why then
+                    if diag then diag.out[#diag.out + 1] = info.itemID .. " " .. tostring(info.itemName or "?") .. " = " .. tostring(why) end
+                    return
+                end
+                if diag then diag.listed = diag.listed + 1 end
+                local name, quality, subClassName, maxStack, icon, sellPrice, isCraftingReagent
+                local st = ItemStatic(info.itemID)
+                if st then
+                    name, quality, subClassName, maxStack, icon, sellPrice, isCraftingReagent =
+                        st.name, st.quality, st.subClassName, st.maxStack, st.icon, st.sellPrice, st.isCraftingReagent
+                else
+                    hasUncached = true
+                end
                 local merged = (maxStack or 1) > 1 and stackRow[info.itemID]
                 if merged then
                     merged.count = merged.count + (info.stackCount or 1)
@@ -2817,15 +2869,44 @@ BuildSellableBagItems = function()
             name = "-- Auction House — " .. subtitle .. " --",
         })
     end
-    -- Deferred retry: if any items had uncached GetItemInfo, rebuild after a short delay
+    -- Deferred retry: if any items had uncached GetItemInfo, rebuild once more shortly. At most SELL_UNCACHED_TRIES
+    -- in a row: an item the game never answers for kept this going every 0.5 s (no redraw loops on data events).
     if hasUncached then
-        C_Timer.After(0.5, function()
-            if panel and panel:IsShown() then
-                BuildSellableBagItems()
-                RefreshSellItemList()
-            end
-        end)
+        sellUncachedTries = sellUncachedTries + 1
+        if sellUncachedTries <= SELL_UNCACHED_TRIES then QueueSellRebuild() end
+    else
+        sellUncachedTries = 0
     end
+end
+
+-- What the Sell list shows, as one string: a rebuild that changes nothing isn't drawn again.
+local function SellSignature()
+    local parts = {}
+    for i, it in ipairs(sellBagItems) do
+        if it.isDivider then
+            parts[i] = it.name
+        else
+            -- bag + slot too: the rows click through to them (a stack moved to another slot must redraw, Sol 12-04)
+            parts[i] = table.concat({ it.bag, it.slot, it.itemID, it.count, it.section or "", it.name, it.quality or "",
+                tostring(AH and AH.GetPrice and AH:GetPrice(it.itemID) or "") }, ":")
+        end
+    end
+    return table.concat(parts, "|")
+end
+
+-- Every automatic Sell-list update (bags changing, the scan ending, item info arriving) goes through here: one
+-- rebuild per burst, and drawn only when what you see changes. The user, 2026-12-04, saw it flicker when a scan
+-- ended: 4 rebuilds in 2 s (tab, item-info retry, scan end, retry). A click (tab, floor, after a post) still redraws
+-- at once.
+QueueSellRebuild = function()
+    if sellRebuildPending then return end
+    sellRebuildPending = true
+    C_Timer.After(SELL_REBUILD_DELAY, function()
+        sellRebuildPending = false
+        if not (panel and panel:IsShown() and activeTab == 2) then return end
+        BuildSellableBagItems()
+        if SellSignature() ~= sellShownSig then RefreshSellItemList() end
+    end)
 end
 
 local function CreateSellItemRow(parent, index)
@@ -2980,6 +3061,7 @@ RefreshSellItemList = function()
     local rows = parent._sellItemRows
     if not rows then return end
 
+    sellShownSig = SellSignature()
     local total = #sellBagItems
     local maxOffset = math.max(total - SELL_LIST_VISIBLE, 0)
     sellListOffset = math.max(0, math.min(sellListOffset, maxOffset))
@@ -4960,7 +5042,13 @@ local function UpdateScanProgress()
     if AH.scanning then
         local pct = math.floor(AH.scanProgress * 100)
         local label
-        if AH.scanType == "browse" and AH._browseCatIndex then
+        local pr = AH._pricing
+        local fin = AH._finishing
+        if pr and pr.ids and #pr.ids > 0 then
+            label = "Pricing items: " .. math.floor((pr.i - 1) * 100 / #pr.ids) .. "% (" .. (pr.i - 1) .. " / " .. #pr.ids .. ")"
+        elseif fin and fin.steps and fin.steps[fin.i] then
+            label = "Saving: " .. fin.steps[fin.i][1]
+        elseif AH.scanType == "browse" and AH._browseCatIndex then
             local catName = GetItemClassInfo(AH._browseCatClassID) or ""
             label = "Browse: " .. pct .. "% — " .. AH._browseCatIndex .. "/" .. AH.scanTotal .. " " .. catName .. " (" .. AH.scanProcessed .. " items)"
         else
@@ -5013,6 +5101,10 @@ end
 function AH:OnScanComplete(scanType)
     UpdateScanProgress()
     UpdateStatusBar()
+    -- The Sell list: built while the full scan ran (no AH "can it be posted?" check then, see IsUnsellable) and
+    -- sorted by the old prices. Build it again with the new ones. (The user, 2026-12-04: the list stayed short until
+    -- another tab or closing the AH.)
+    if scanType == "full" and panel and panel:IsShown() and activeTab == 2 then QueueSellRebuild() end
 end
 
 function AH:OnAHShow()
@@ -5054,6 +5146,7 @@ function AH:OnAHShow()
     buyIsCommodity = false
     pendingCommodityPurchase = nil
     wipe(pendingItems)
+    sellUncachedTries, sellShownSig = 0, nil   -- a new visit: item info may load now, and draw the list fresh
     BuildSellableBagItems()
     panel:Show()
     SetActiveTab(1)
@@ -5761,10 +5854,8 @@ browseEventFrame:SetScript("OnEvent", function(self, event, ...)
             end
         end
     elseif event == "BAG_UPDATE" then
-        if panel and panel:IsShown() and activeTab == 2 then
-            BuildSellableBagItems()
-            RefreshSellItemList()
-        end
+        -- fires once per bag per change (several in a row): one rebuild per burst
+        if panel and panel:IsShown() and activeTab == 2 then QueueSellRebuild() end
     end
 end)
 
