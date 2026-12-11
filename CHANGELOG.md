@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.15.14] — 2026-12-11
+
+- **WoW Forever: a Blacksmith Hammer counts as an Engineering tool too.** Engineering recipes need one, so VoidAH no longer suggests listing or vending an engineer's hammer (Mithril and Arcanite hammers too), the same as it already did for blacksmiths.
+
 ## [1.15.13] — 2026-12-10
 
 - **WoW Forever: Raid night shopping list.** A **Raid night** button on the Scan tab, next to the shopping list: pick your spec and VoidAH adds the consumables top raiders of that spec used in Hyjal Summit and Barrow Deeps this week (flasks, elixirs, healing, mana, rage and Stoneshield potions, weapon oils and sharpening stones, Thistle Tea, Winterfall Firewater, Rumsey Rum), each priced from your scans with a Buy button like any other row. Only what at least 1 in 5 of them used is listed. Items that bind when picked up or need a profession (Juju, Dire Maul brews, sapper charges, dynamite, bandages) and food (the fights show "Well Fed", not which food) are left out.

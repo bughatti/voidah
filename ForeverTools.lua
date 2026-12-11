@@ -23,7 +23,7 @@ local NEED = {
     [5237] = "class:ROGUE", -- Mind-numbing Poison
     [5530] = "class:ROGUE", -- Blinding Powder
     [5565] = "class:WARLOCK", -- Infernal Stone
-    [5956] = "Blacksmithing", -- Blacksmith Hammer
+    [5956] = "Blacksmithing,Engineering", -- Blacksmith Hammer
     [6206] = "Mining", -- Rock Chipper
     [6218] = "Enchanting", -- Runed Copper Rod
     [6219] = "Engineering", -- Arclight Spanner
@@ -76,8 +76,8 @@ local NEED = {
     [279961] = "Cooking", -- Journeyman Campfire Kit
     [279974] = "Cooking", -- Expert Campfire Kit
     [279981] = "Cooking", -- Basic Campfire Kit
-    [285280] = "Blacksmithing", -- Mithril Blacksmith Hammer
-    [285281] = "Blacksmithing", -- Arcanite Blacksmith Hammer
+    [285280] = "Blacksmithing,Engineering", -- Mithril Blacksmith Hammer
+    [285281] = "Blacksmithing,Engineering", -- Arcanite Blacksmith Hammer
 }
 
 -- profession tools by tool type: two different tools of one profession (Arclight Spanner and Gyromatic
