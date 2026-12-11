@@ -245,6 +245,20 @@ function M.CommodityAvgWarning(avg, cheapest, market)
     return nil
 end
 
+-- Bait listings (WoW Forever): a small starting bid under a huge buyout. The auction house sorts single items by the
+-- bid, so these sit on top and look like the cheapest one. Measured on the AH probe of 2026-11-24: 25 of the 26
+-- listings that had a bid under their buyout were bait, with the buyout 22x to 1975x the bid and 16x or more the
+-- cheapest other buyout; the honest one was 1.1x and 1.0x. Rule: the buyout is at least 5x the bid AND at least 3x
+-- the item's known price (the cheapest other buyout listed, else your scans' price). No known price: no flag.
+-- Returns how many times the known price the buyout is (rounded), or nil.
+M.BAIT_BID_X, M.BAIT_PRICE_X = 5, 3
+function M.BaitTimes(bid, buyout, known)
+    if type(bid) ~= "number" or type(buyout) ~= "number" or type(known) ~= "number" then return nil end
+    if bid <= 0 or buyout <= 0 or known <= 0 then return nil end
+    if buyout < bid * M.BAIT_BID_X or buyout < known * M.BAIT_PRICE_X then return nil end
+    return math.floor(buyout / known + 0.5)
+end
+
 local function Money(c) return VoidUI:FormatMoney(math.max(0, math.floor(c or 0))) end
 
 function M.BreakdownText(b, depositExact, durationLabel)

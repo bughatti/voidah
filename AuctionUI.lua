@@ -1848,7 +1848,12 @@ PopulateBuyRow = function(row, listing, visualIndex)
         -- a listing with a buyout can also take bids: show the bid (minBid: the least a bid can be now) when lower
         row._deal:SetText((buyout and bid and bid < buyout) and VoidUI:FormatMoney(bid) or "")
         row._extra:SetText(listing.containsOwnerItem and "|cff888888[YOURS]|r"
+            or (listing.baitX and "|cffff4040[BAIT]|r")
             or (buyout and "|cff00ff00[BUY]|r" or "|cffffd100[BID]|r"))
+        -- bait (set where the listings arrive): say it in plain words next to the seller
+        if listing.baitX and not listing.containsOwnerItem then
+            row._name:SetText(sellerName .. ("  |cffff4040bait: buyout %dx the price|r"):format(listing.baitX))
+        end
         row:SetScript("OnClick", function()
             if HandleRowModifiedClick(buyItemKey and buyItemKey.itemID) then return end
             if not listing.auctionID or listing.containsOwnerItem then return end
@@ -4349,6 +4354,39 @@ function BuildScanTab(parent)
     VoidUI:SetFont(shopLabel, 11, "OUTLINE")
     shopLabel:SetPoint("TOPLEFT", 480, -20)
     shopLabel:SetText("|cff00ffffShopping List|r")
+    parent._shopLabel = shopLabel
+
+    -- WoW Forever: "Raid night" puts what top raiders of your class and spec used onto this list (RaidList.lua)
+    local RL = VoidAH_RaidList
+    local myClass = select(2, UnitClass("player"))
+    if RL and RL.Specs(myClass) then
+        local raidBtn = CreateButton(parent, 100, 20, "|cffffd200Raid night|r", nil)
+        raidBtn:SetPoint("TOPLEFT", 760, -16)
+        raidBtn:SetScript("OnClick", function(self)
+            local specs = RL.Specs(myClass)
+            if not (MenuUtil and MenuUtil.CreateContextMenu) then
+                print("|cff00ffffVoidAH|r: Raid night needs the game's menus, which aren't available here.")
+                return
+            end
+            MenuUtil.CreateContextMenu(self, function(_, root)
+                root:CreateTitle("Raid night: add to the shopping list")
+                for _, s in ipairs(specs) do
+                    root:CreateButton(("%s  |cff888888(%d items)|r"):format(RL.Label(s), #s.items), function()
+                        AH.AddRaidNight(s, parent)
+                    end)
+                end
+            end)
+        end)
+        raidBtn:HookScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:AddLine("Raid night", 1, 0.82, 0)
+            GameTooltip:AddLine("Pick your spec: the flasks, elixirs, potions, weapon oils and stones that top raiders of it used in "
+                .. RL.WHERE .. " go onto your shopping list, with prices from your scans.", 1, 1, 1, true)
+            GameTooltip:AddLine("Only what at least 1 in 5 of them used. Food isn't listed: the fights show the Well Fed buff, not which food.", 0.7, 0.7, 0.7, true)
+            GameTooltip:Show()
+        end)
+        raidBtn:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    end
 
     local shopAddBox = CreateEditBox(parent, 200, 22, "Item name or ID...")
     shopAddBox:SetPoint("TOPLEFT", shopLabel, "BOTTOMLEFT", 0, -6)
@@ -4397,7 +4435,7 @@ function BuildScanTab(parent)
         row._buyBtn = buyBtn
 
         local removeBtn = CreateButton(row, 18, 18, "x", function()
-            RemoveShoppingEntry(i, parent)
+            RemoveShoppingEntry(i + (parent._shopOffset or 0), parent)   -- the list scrolls (more than 10 rows)
         end)
         removeBtn:SetPoint("RIGHT", row, "RIGHT", 0, 0)
         row._removeBtn = removeBtn
@@ -4422,6 +4460,16 @@ function BuildScanTab(parent)
             GameTooltip:Show()
         end)
         row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        -- more than 10 on the list (a Raid night list adds up to 10): the mouse wheel scrolls it
+        row:EnableMouseWheel(true)
+        row:SetScript("OnMouseWheel", function(_, delta)
+            local n = #(VoidUI:GetModuleConfig("Auction").shoppingList or {})
+            local off = math.max(0, math.min((parent._shopOffset or 0) - delta, n - 10))
+            if off ~= (parent._shopOffset or 0) then
+                parent._shopOffset = off
+                UpdateShoppingList(parent)
+            end
+        end)
 
         row:Hide()
         parent._shopRows[i] = row
@@ -4549,6 +4597,43 @@ function RemoveShoppingEntry(index, parent)
         print("|cff00ffffVoidAH|r: Removed " .. name)
     end
     if parent then UpdateShoppingList(parent) end
+end
+
+-- WoW Forever "Raid night" (RaidList.lua): put one spec's list on the shopping list. Item names load first (a
+-- row stores its name and Buy searches by it), at most 5 seconds; one chat line for the whole list.
+function AH.AddRaidNight(spec, parent)
+    local RL = VoidAH_RaidList
+    if not (RL and spec and spec.items) then return end
+    local pending, done = 1, false   -- 1 = the loop below, so an item that loads at once can't finish early
+    local function finish()
+        if done then return end
+        done = true
+        local cfg = VoidUI:GetModuleConfig("Auction")
+        cfg.shoppingList = cfg.shoppingList or {}
+        local pct = (cfg.shopAlertThresholdPct or 80) / 100
+        local added, already, missing = RL.AddItems(cfg.shoppingList, spec.items,
+            function(id) return C_Item.GetItemNameByID(id) end,
+            function(id)   -- same alert price as any new row: 80% of the 7-day average, else automatic
+                local mean = AH:GetMarketMean(id, 7)
+                return (mean and mean > 0) and math.floor(mean * pct) or 0
+            end)
+        print(("|cff00ffffVoidAH|r: Raid night (%s): added %d to your shopping list%s%s."):format(RL.Label(spec), added,
+            already > 0 and (", %d already on it"):format(already) or "",
+            missing > 0 and ("; %d didn't load, try again in a moment"):format(missing) or ""))
+        if parent then UpdateShoppingList(parent) end
+    end
+    local function one()
+        pending = pending - 1
+        if pending == 0 then finish() end
+    end
+    for _, id in ipairs(spec.items) do
+        if not C_Item.GetItemNameByID(id) then
+            pending = pending + 1
+            Item:CreateFromItemID(id):ContinueOnItemLoad(one)
+        end
+    end
+    one()
+    if not done then C_Timer.After(5, finish) end
 end
 
 -- For the "Auction House anywhere" window (Anywhere.lua): the shopping list is checked
@@ -4970,10 +5055,17 @@ function UpdateShoppingList(parent)
     if not parent._shopRows then return end
     local cfg = VoidUI:GetModuleConfig("Auction")
     local list = cfg.shoppingList or {}
+    -- scrolled (mouse wheel on the rows): keep the offset inside the list as rows come and go
+    local off = math.max(0, math.min(parent._shopOffset or 0, #list - 10))
+    parent._shopOffset = off
+    if parent._shopLabel then
+        parent._shopLabel:SetText("|cff00ffffShopping List|r" .. (#list > 10
+            and ("  |cff888888%d-%d of %d (scroll)|r"):format(off + 1, off + 10, #list) or ""))
+    end
 
     for i = 1, 10 do
         local row = parent._shopRows[i]
-        local entry = list[i]
+        local entry = list[i + off]
         if entry then
             local price = AH:GetPrice(entry.itemID)
             -- the cheapest one seen in the last hour (Watch.lua): the market price leaves a lone cheap listing out,
@@ -5489,6 +5581,23 @@ function AH:OnItemSearchResults(itemKey)
             if (pa == nil) ~= (pb == nil) then return pa ~= nil end
             return a.order < b.order
         end)
+        -- WoW Forever bait listings (Money.lua BaitTimes): a small bid under a buyout several times what the item goes for.
+        -- The item's price = the cheapest OTHER buyout listed, or your scans' price when that's lower or none is up.
+        local c1, c1l, c2
+        for _, l in ipairs(buyListings) do
+            local b = l.buyoutAmount
+            if b and b > 0 then
+                if not c1 or b < c1 then c1, c1l, c2 = b, l, c1
+                elseif not c2 or b < c2 then c2 = b end
+            end
+        end
+        local scanned = VoidUI.AH.SafeNum(AH:GetPrice(itemKey.itemID))
+        if scanned and scanned <= 0 then scanned = nil end
+        for _, l in ipairs(buyListings) do
+            local known = (l == c1l) and c2 or c1
+            if scanned and (not known or scanned < known) then known = scanned end
+            l.baitX = IS_FOREVER and VoidAH_Money and VoidAH_Money.BaitTimes(l.minBid, l.buyoutAmount, known) or nil
+        end
         -- a watched item you opened to buy (Watch.lua): its cheapest is logged too (sorted by price, so the first
         -- page has it; the count only when the whole list is in)
         if AH.Watch and #buyListings > 0 then

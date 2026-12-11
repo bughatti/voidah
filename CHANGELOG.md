@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.15.13] — 2026-12-10
+
+- **WoW Forever: Raid night shopping list.** A **Raid night** button on the Scan tab, next to the shopping list: pick your spec and VoidAH adds the consumables top raiders of that spec used in Hyjal Summit and Barrow Deeps this week (flasks, elixirs, healing, mana, rage and Stoneshield potions, weapon oils and sharpening stones, Thistle Tea, Winterfall Firewater, Rumsey Rum), each priced from your scans with a Buy button like any other row. Only what at least 1 in 5 of them used is listed. Items that bind when picked up or need a profession (Juju, Dire Maul brews, sapper charges, dynamite, bandages) and food (the fights show "Well Fed", not which food) are left out.
+- **The shopping list scrolls.** More than 10 items: scroll over the rows with the mouse wheel; the header says which ones you're looking at ("11-20 of 23").
+- **WoW Forever: bait listings are marked in red.** When an item's listings show a tiny starting bid under a buyout at least 5 times that bid and at least 3 times the item's price (the cheapest other listing, or your scans), the row says **[BAIT]** and "bait: buyout 21x the price". The auction house sorts these to the top by their bid so they look like the cheapest; VoidAH already listed them by buyout and asked "Buy anyway", and now you can see them at a glance.
+
 ## [1.15.12] — 2026-12-07
 
 - **WoW Forever: extra stacks of your class items can be listed.** One full stack of Blinding Powder, Flash Powder, poisons and other class reagents stays off the Sell list (whole stacks, the fullest first); the stacks past that are offered like any other item.
