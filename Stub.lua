@@ -1,0 +1,6 @@
+----------------------------------------------------------------------
+-- VoidAH 2.0 (2026-12-27): VoidAH now lives inside VoidBags as its Auction House part (the VoidBags group: Bags +
+-- Auction House + Professions + VoidCraft). This stub runs nothing. It keeps declaring VoidAH's saved data
+-- (VoidUIAuctionDB), which VoidBags declares too under the same name: a player's old data loads from this addon's
+-- file and is saved in both.
+----------------------------------------------------------------------

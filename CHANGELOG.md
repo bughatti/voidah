@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.0 (2026-12-27)
+- VoidAH is now the **Auction House** part of VoidBags. Install VoidBags and tick Auction House in its settings (the gear on the bag window, or /vb). Your VoidAH data carries over. This addon is only a hand-over stub now.
+
+## [Unreleased]
+
+- **Search bags by size:** type "18 slot bag" or "16+ slot" in the Auction House and VoidAH lists every bag that size. The game's own search only knows names.
+- **The Auction House anywhere window** finds items by type and slot too ("leather boots", "18 slot bag"), and has a **Bags** button.
+
 ## [1.15.14] — 2026-12-11
 
 - **WoW Forever: a Blacksmith Hammer counts as an Engineering tool too.** Engineering recipes need one, so VoidAH no longer suggests listing or vending an engineer's hammer (Mithril and Arcanite hammers too), the same as it already did for blacksmiths.

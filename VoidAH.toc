@@ -1,34 +1,9 @@
 ## Interface: 120105, 16001
-## SavedVariablesPerCharacter: VoidHubCharDB
-## Title: |cff00c7ffVoidAH|r
-## Notes: Standalone Auction House from VoidUI Discord: https://discord.gg/7ZHmx7zMDh
+## Title: |cff00c7ffVoidAH|r |cff888888(now part of VoidBags)|r
+## Notes: VoidAH is now the Auction House part of VoidBags: install VoidBags and tick Auction House in its settings (the gear on the bag window, or /vb). This folder only keeps your VoidAH data loadable for VoidBags.
 ## Author: Vede
-## Version: 1.15.14
+## Version: 2.0.0
 ## SavedVariables: VoidUIAuctionDB
-## OptionalDeps: VoidProf
+## IconTexture: Interface\Icons\INV_Misc_Coin_02
 
-# Embedded VoidLib so users do not need a separate addon download.
-VoidMove.lua
-CharSettings.lua
-Libs\VoidLib\VoidLib.lua
-Libs\VoidLib\Secrets.lua
-Libs\VoidLib\Logger.lua
-
-Core.lua
-ForeverReagents.lua
-ForeverTools.lua
-Auction.lua
-Sales.lua
-Watch.lua
-Times.lua
-SellPlan.lua
-StatPriority.lua [ExcludeLoadGameType camelot]
-Pricing.lua
-Money.lua
-RaidList.lua
-VoidTip.lua
-AuctionUI.lua
-DealModes.lua
-Anywhere.lua
-VoidHubBundle.lua
-Libs\VoidHub\VoidHub.xml
+Stub.lua
