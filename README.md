@@ -17,4 +17,4 @@ Too many separate addons doing related jobs. VoidBags now brings your bags, the 
 
 ---
 
-*Part of the Void addon family by Vede · MIT licensed · [Source & bug reports](https://github.com/bughatti/voidah) · [VoidBags on CurseForge](https://www.curseforge.com/wow/addons/voidbags)*
+*Part of the Void addon family by Vede · MIT licensed · [Source & bug reports](https://github.com/bughatti/voidah) · [VoidBags on CurseForge](https://www.curseforge.com/wow/addons/voidbags) · more at [tinkerline.io](https://tinkerline.io/addons/voidbags/)*
