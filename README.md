@@ -1,4 +1,4 @@
-# VoidAH - Auction House & Shopping Lists
+# VoidAH - Auction House & Shopping Lists (merged into VoidBags)
 
 **Works on:** WoW Midnight · WoW Forever
 
